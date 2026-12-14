@@ -15,6 +15,7 @@ import os
 
 import anthropic
 
+from . import tokenconfig
 from .anthropic_compat import classify
 from .keyconfig import anthropic_api_key, missing_key_message
 from .generalist import GeneralistAgent
@@ -53,13 +54,20 @@ REASON: <one sentence>"""
 
 class Dispatcher:
     def __init__(self):
+        self._classifier_max_tokens = tokenconfig.classifier_max_tokens()
+        generalist_limit = tokenconfig.generalist_max_tokens()
+        specialist_limit = tokenconfig.specialist_max_tokens()
         api_key = anthropic_api_key()
         if not api_key:
             raise RuntimeError(missing_key_message("for classifier"))
         self._classifier = anthropic.Anthropic(api_key=api_key)
         model = os.environ.get("GENERALIST_MODEL", "").strip()
-        self._generalist = GeneralistAgent(model=model) if model else None
-        self._specialist = SpecialistAgent()
+        self._generalist = (
+            GeneralistAgent(model=model, max_tokens=generalist_limit) if model else None
+        )
+        self._specialist = SpecialistAgent(
+            max_tokens=specialist_limit, classifier_max_tokens=self._classifier_max_tokens,
+        )
 
     def _classify(self, setup: str) -> tuple[str, str]:
         return classify(
@@ -69,6 +77,7 @@ class Dispatcher:
             tag="PHASE",
             labels=("GENERALIST", "SPECIALIST"),
             name="phase",
+            max_tokens=self._classifier_max_tokens,
         )
 
     def utterance(self, dialogue: list[tuple[str, str]],

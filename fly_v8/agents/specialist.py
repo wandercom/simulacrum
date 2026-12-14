@@ -26,6 +26,7 @@ from pathlib import Path
 
 import anthropic
 
+from . import tokenconfig
 from .anthropic_compat import anthropic_kwargs, classify, first_text
 from .keyconfig import anthropic_api_key, missing_key_message
 
@@ -164,7 +165,12 @@ def _build_system_prompt(spice: str, n_examples: int) -> str:
 
 
 class SpecialistAgent:
-    def __init__(self, model: str = DEFAULT_MODEL, n_examples: int = 12):
+    def __init__(self, model: str = DEFAULT_MODEL, n_examples: int = 12, *,
+                 max_tokens: int | None = None, classifier_max_tokens: int | None = None):
+        self._max_tokens = tokenconfig.specialist_max_tokens() if max_tokens is None else max_tokens
+        self._classifier_max_tokens = (
+            tokenconfig.classifier_max_tokens() if classifier_max_tokens is None else classifier_max_tokens
+        )
         api_key = anthropic_api_key()
         if not api_key:
             raise RuntimeError(missing_key_message())
@@ -185,6 +191,7 @@ class SpecialistAgent:
             tag="MODE",
             labels=("A", "DEFAULT"),
             name="mode",
+            max_tokens=self._classifier_max_tokens,
         )
 
     def utterance(self, dialogue: list[tuple[str, str]],
@@ -205,7 +212,7 @@ class SpecialistAgent:
         user_msg = f"Current dialog:\n\n{dialog_str}\n\n[Jeremy McEntire]: "
         resp = self.client.messages.create(
             model=self.model,
-            max_tokens=1500,
+            max_tokens=self._max_tokens,
             **anthropic_kwargs(self.model),
             system=system_blocks,
             messages=[{"role": "user", "content": user_msg}],

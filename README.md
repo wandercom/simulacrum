@@ -41,9 +41,16 @@ this repository. Run `python run.py --help` for options.
 - `GENERALIST_MODEL` and `OPENAI_API_KEY`: optional recall branch. Both are
   required to enable your own model. No private model identifier, model weights,
   or biography is bundled. With no `GENERALIST_MODEL`, all turns use Anthropic.
+- `SIMULACRUM_SPECIALIST_MAX_TOKENS`: specialist reply limit (default `8192`).
+- `SIMULACRUM_GENERALIST_MAX_TOKENS`: OpenAI generalist reply limit (default `4096`).
+- `SIMULACRUM_CLASSIFIER_MAX_TOKENS`: limit for each phase and Mode-A classifier
+  call (default `200`).
 - `SIMULACRUM_TOKEN`: stable cookie-signing secret for the web app. Despite its
   legacy name, this is **not** an API bearer token or access-control mechanism.
 - `TURNSTILE_SECRET` and `TURNSTILE_SITE_KEY`: optional browser bot check.
+
+Token limits must be positive integers. Empty or whitespace-only values use the
+defaults. Startup validates all three limits, even when optional recall is disabled.
 
 Chat sends dialog and the bundled examples to the configured model provider.
 The web app has no login. Its signed-cookie request cap is per browser; clearing

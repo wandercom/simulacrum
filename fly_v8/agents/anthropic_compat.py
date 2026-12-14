@@ -32,8 +32,14 @@ CLASSIFIER_MAX_TOKENS = 200
 CLASSIFIER_RETRY_MAX_TOKENS = 1024
 
 
+def retry_max_tokens(first: int) -> int:
+    """Budget for the single classifier retry: at least 1024, and never below
+    twice the first attempt, so a raised first budget still retries larger."""
+    return max(CLASSIFIER_RETRY_MAX_TOKENS, 2 * first)
+
+
 def classify(client, *, model: str, prompt: str, tag: str, labels: tuple[str, ...],
-             name: str) -> tuple[str, str]:
+             name: str, max_tokens: int = CLASSIFIER_MAX_TOKENS) -> tuple[str, str]:
     """Run a one-shot classifier whose documented output is a `<TAG>: <label>`
     line and a `REASON: <one sentence>` line.
 
@@ -56,7 +62,9 @@ def classify(client, *, model: str, prompt: str, tag: str, labels: tuple[str, ..
 
     A malformed decision line, such as an echoed format line
     (`MODE: A | DEFAULT`), conflicting decision lines, no decision line, or
-    any other finish is retried once with a larger budget; if that also
+    any other finish is retried once with a larger budget (`max_tokens` for
+    the first attempt, `retry_max_tokens(max_tokens)` for the retry; 200 and
+    1024 by default); if that also
     fails, ClassifierError is raised. `model_context_window_exceeded` raises
     at once: the same prompt with a larger output budget frees no context, so
     a retry would only re-send a prompt that already fills the window. In
@@ -68,7 +76,7 @@ def classify(client, *, model: str, prompt: str, tag: str, labels: tuple[str, ..
     tag_line = re.compile(rf"^[ \t]*{re.escape(tag)}[ \t]*:(.*)$", re.MULTILINE)
     exact = re.compile(rf"[ \t]*({'|'.join(map(re.escape, labels))})[ \t]*")
     attempts = []
-    for budget in (CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS):
+    for budget in (max_tokens, retry_max_tokens(max_tokens)):
         resp = client.messages.create(
             model=model,
             max_tokens=budget,

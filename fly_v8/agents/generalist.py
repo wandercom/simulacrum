@@ -13,6 +13,8 @@ import os
 
 import openai
 
+from .tokenconfig import generalist_max_tokens
+
 
 DEFAULT_MODEL = os.environ.get("GENERALIST_MODEL", "").strip()
 
@@ -44,7 +46,8 @@ The dialog you receive may contain prior turns from you. Treat those as context,
 
 
 class GeneralistAgent:
-    def __init__(self, model: str = DEFAULT_MODEL):
+    def __init__(self, model: str = DEFAULT_MODEL, *, max_tokens: int | None = None):
+        self._max_tokens = generalist_max_tokens() if max_tokens is None else max_tokens
         if not model:
             raise RuntimeError("GENERALIST_MODEL required for optional recall")
         api_key = os.environ.get("OPENAI_API_KEY")
@@ -64,6 +67,6 @@ class GeneralistAgent:
                 {"role": "user", "content": user_msg},
             ],
             temperature=temperature,
-            max_tokens=900,
+            max_tokens=self._max_tokens,
         )
         return resp.choices[0].message.content.strip()
