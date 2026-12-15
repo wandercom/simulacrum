@@ -31,14 +31,20 @@ _THINKING_ALWAYS_ON = re.compile(r"^claude-((fable|mythos)-5|opus-5-5)($|-)")
 
 
 def anthropic_kwargs(model: str, temperature: float | None = None) -> dict:
-    """Model-appropriate extra kwargs for an Anthropic messages.create call."""
+    """Model-appropriate extra kwargs for an Anthropic messages.create call.
+
+    Body fields go through `extra_body`, not as named kwargs: the web app pins
+    anthropic==0.40.0, whose messages.create has no `thinking` or
+    `output_config` parameter, while the sim CLI runs SDK 2.x. `extra_body`
+    is accepted by both and merged into the request JSON as-is.
+    """
     del temperature  # removed from the API; kept for call-site compatibility
     if _BETWEEN_TOOLS.match(model):
-        return {"thinking": {"type": "between_tools"}}
+        return {"extra_body": {"thinking": {"type": "between_tools"}}}
     if _THINKING_ALWAYS_ON.match(model):
-        return {"output_config": {"effort": "low"}}
+        return {"extra_body": {"output_config": {"effort": "low"}}}
     if _CLAUDE_5_FAMILY.match(model):
-        return {"thinking": {"type": "disabled"}}
+        return {"extra_body": {"thinking": {"type": "disabled"}}}
     return {}
 
 
@@ -47,13 +53,14 @@ class TruncatedResponseError(RuntimeError):
 
 
 def first_text(resp) -> str:
-    """First text-type content block's text, stripped.
+    """First non-blank text-type content block's text, stripped.
 
     Empty string if the model wrote no text. Raises TruncatedResponseError if
-    it stopped at max_tokens without any text (thinking used the budget).
+    it stopped at max_tokens without any non-blank text (thinking used the
+    budget).
     """
     for block in resp.content:
-        if getattr(block, "type", "") == "text":
+        if getattr(block, "type", "") == "text" and block.text.strip():
             return block.text.strip()
     if getattr(resp, "stop_reason", None) == "max_tokens":
         raise TruncatedResponseError(
