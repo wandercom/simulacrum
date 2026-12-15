@@ -1,35 +1,63 @@
-"""Claude 5-family compatibility helpers, shared by dispatcher and specialist.
+"""Anthropic Messages API compatibility helpers, shared by dispatcher and specialist.
 
-Claude 5-family models (claude-{fable,opus,sonnet,haiku}-5[-*]) reject the
-deprecated `temperature` parameter and think by default, which breaks callers
-that expect a text-only contract. Two adjustments are needed:
+Two adjustments keep callers on a text-only contract across SDK and model
+generations:
 
-  1. Omit `temperature` and pass `thinking={"type": "disabled"}` instead, for
-     any Claude 5-family model.
-  2. Responses from these models may lead with a thinking content block, so
-     callers must scan for the first text-type block rather than assume
-     `resp.content[0]`.
+  1. Never send sampling parameters. Anthropic SDK 2.x targets API version
+     2026-10-21, which removed `temperature`/`top_p`/`top_k` on every model;
+     the SDK rejects the kwarg client-side (TypeError) before any request.
+     Thinking is turned off where the model allows it. Sonnet 5.5 rejects
+     `{"type": "disabled"}` but accepts `{"type": "between_tools"}`, which
+     means no thinking on a call without tools. Fable, Mythos and Opus 5.5
+     cannot turn thinking off, so they run at low effort to keep it short.
+  2. Responses may lead with a thinking content block, so callers must scan
+     for the first text-type block rather than assume `resp.content[0]`.
+     If thinking uses up `max_tokens` before any text, `first_text` raises
+     instead of returning "" so callers don't silently fall back.
 
-Mirrors the reference implementation in the Simulacrum Claude Code skill.
+The `temperature` argument is accepted and ignored so call sites keep their
+signature.
 """
 
 from __future__ import annotations
 
 import re
 
-_CLAUDE_5_FAMILY = re.compile(r"^claude-(fable|opus|sonnet|haiku)-5($|-)")
+_CLAUDE_5_FAMILY = re.compile(r"^claude-(fable|mythos|opus|sonnet|haiku)-5($|-)")
+# Reject {"type": "disabled"}; thinking off is spelled {"type": "between_tools"}.
+_BETWEEN_TOOLS = re.compile(r"^claude-sonnet-5-5($|-)")
+# Thinking cannot be turned off at all; effort is the only control.
+_THINKING_ALWAYS_ON = re.compile(r"^claude-((fable|mythos)-5|opus-5-5)($|-)")
 
 
-def anthropic_kwargs(model: str, temperature: float) -> dict:
+def anthropic_kwargs(model: str, temperature: float | None = None) -> dict:
     """Model-appropriate extra kwargs for an Anthropic messages.create call."""
+    del temperature  # removed from the API; kept for call-site compatibility
+    if _BETWEEN_TOOLS.match(model):
+        return {"thinking": {"type": "between_tools"}}
+    if _THINKING_ALWAYS_ON.match(model):
+        return {"output_config": {"effort": "low"}}
     if _CLAUDE_5_FAMILY.match(model):
         return {"thinking": {"type": "disabled"}}
-    return {"temperature": temperature}
+    return {}
+
+
+class TruncatedResponseError(RuntimeError):
+    """The model hit max_tokens before writing any text."""
 
 
 def first_text(resp) -> str:
-    """First text-type content block's text, stripped. Empty string if none."""
+    """First text-type content block's text, stripped.
+
+    Empty string if the model wrote no text. Raises TruncatedResponseError if
+    it stopped at max_tokens without any text (thinking used the budget).
+    """
     for block in resp.content:
         if getattr(block, "type", "") == "text":
             return block.text.strip()
+    if getattr(resp, "stop_reason", None) == "max_tokens":
+        raise TruncatedResponseError(
+            "model hit max_tokens before writing any text; raise max_tokens "
+            "or use a model whose thinking can be turned off"
+        )
     return ""
