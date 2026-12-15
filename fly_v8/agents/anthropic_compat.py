@@ -1,4 +1,10 @@
-"""Shared Anthropic request options and text extraction."""
+"""Shared Anthropic request options and text extraction.
+
+Responses may lead with a thinking content block, so callers scan for the
+first text-type block rather than assume `resp.content[0]`. If thinking uses
+up `max_tokens` before any text, `first_text` raises instead of returning ""
+so callers don't silently fall back.
+"""
 
 from __future__ import annotations
 
@@ -14,9 +20,22 @@ def anthropic_kwargs(model: str) -> dict:
     return {}
 
 
+class TruncatedResponseError(RuntimeError):
+    """The model hit max_tokens before writing any text."""
+
+
 def first_text(resp) -> str:
-    """First text-type content block's text, stripped. Empty string if none."""
+    """First text-type content block's text, stripped.
+
+    Empty string if the model wrote no text. Raises TruncatedResponseError if
+    it stopped at max_tokens without any text (thinking used the budget).
+    """
     for block in resp.content:
         if getattr(block, "type", "") == "text":
             return block.text.strip()
+    if getattr(resp, "stop_reason", None) == "max_tokens":
+        raise TruncatedResponseError(
+            "model hit max_tokens before writing any text; raise max_tokens "
+            "or use a model whose thinking can be turned off"
+        )
     return ""
