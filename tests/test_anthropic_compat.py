@@ -1,9 +1,10 @@
 """Anthropic request kwargs: never send sampling params; thinking off only where allowed.
 
 SdkRequestTest sends anthropic_kwargs() through the installed SDK's real
-messages.create with a mocked HTTP transport. Run it under every SDK version
-a consumer ships (fly_v8/requirements.txt pins 0.40.0; the sim CLI uses 2.x):
-an SDK that rejects a kwarg fails here instead of on a live call.
+messages.create with a mocked HTTP transport. Run it under the version pinned
+in fly_v8/requirements.txt and under any other SDK version a consumer installs
+(it also passes on 0.40.0): an SDK that rejects a kwarg fails here instead of on
+a live call.
 """
 import json
 from pathlib import Path

@@ -33,10 +33,11 @@ _THINKING_ALWAYS_ON = re.compile(r"^claude-((fable|mythos)-5|opus-5-5)($|-)")
 def anthropic_kwargs(model: str, temperature: float | None = None) -> dict:
     """Model-appropriate extra kwargs for an Anthropic messages.create call.
 
-    Body fields go through `extra_body`, not as named kwargs: the web app pins
-    anthropic==0.40.0, whose messages.create has no `thinking` or
-    `output_config` parameter, while the sim CLI runs SDK 2.x. `extra_body`
-    is accepted by both and merged into the request JSON as-is.
+    Body fields go through `extra_body`, not as named kwargs: older SDKs such
+    as 0.40.0 have no `thinking` or `output_config` parameter on
+    messages.create, and downstream builds may not install the version pinned
+    in fly_v8/requirements.txt. Every SDK version accepts `extra_body` and
+    merges it into the request JSON as-is.
     """
     del temperature  # removed from the API; kept for call-site compatibility
     if _BETWEEN_TOOLS.match(model):
