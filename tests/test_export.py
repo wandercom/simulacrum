@@ -11,6 +11,11 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
+try:  # anthropic SDK 1.x+ sends through httpx2; 0.x through httpx
+    import httpx2
+except ImportError:
+    httpx2 = None
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'fly_v8'))
 
@@ -21,33 +26,38 @@ class ExportTest(unittest.TestCase):
         self.env.start()
         self.requests = []
 
-        original_send = httpx.Client.send
+        def make_provider(http):
+            original_send = http.Client.send
 
-        def provider(client, request, *args, **kwargs):
-            if request.url.host == "testserver":
-                return original_send(client, request, *args, **kwargs)
-            assert request.url.host == "api.anthropic.com"
-            body = json.loads(request.content)
-            self.requests.append(body)
-            prompt = body['messages'][0]['content']
-            text = ('MODE: A\nREASON: Explicit criterion and debate invitation'
-                    if prompt.startswith('Determine whether') else 'Which constraint requires a manager?')
-            return httpx.Response(200, request=request, json={
-                'id': 'msg_test', 'type': 'message', 'role': 'assistant',
-                'model': body['model'], 'content': [{'type': 'text', 'text': text}],
-                'stop_reason': 'end_turn', 'stop_sequence': None,
-                'usage': {'input_tokens': 10, 'output_tokens': 10},
-            })
+            def provider(client, request, *args, **kwargs):
+                if request.url.host == "testserver":
+                    return original_send(client, request, *args, **kwargs)
+                assert request.url.host == "api.anthropic.com"
+                body = json.loads(request.content)
+                self.requests.append(body)
+                prompt = body['messages'][0]['content']
+                text = ('MODE: A\nREASON: Explicit criterion and debate invitation'
+                        if prompt.startswith('Determine whether') else 'Which constraint requires a manager?')
+                return http.Response(200, request=request, json={
+                    'id': 'msg_test', 'type': 'message', 'role': 'assistant',
+                    'model': body['model'], 'content': [{'type': 'text', 'text': text}],
+                    'stop_reason': 'end_turn', 'stop_sequence': None,
+                    'usage': {'input_tokens': 10, 'output_tokens': 10},
+                })
+            return provider
 
-        self.transport = patch.object(httpx.Client, 'send', provider)
-        self.transport.start()
+        self.transports = [patch.object(http.Client, 'send', make_provider(http))
+                           for http in (httpx, httpx2) if http is not None]
+        for transport in self.transports:
+            transport.start()
         sys.modules.pop('app', None)
         self.app = importlib.import_module('app')
         self.client = TestClient(self.app.app, base_url='https://testserver')
 
     def tearDown(self):
         self.client.close()
-        self.transport.stop()
+        for transport in self.transports:
+            transport.stop()
         self.env.stop()
 
     def test_starts_without_openai_and_serves_ui(self):
