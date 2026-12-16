@@ -22,12 +22,11 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from pathlib import Path
 
 import anthropic
 
-from .anthropic_compat import anthropic_kwargs, first_text
+from .anthropic_compat import anthropic_kwargs, classify, first_text
 from .keyconfig import anthropic_api_key, missing_key_message
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -179,18 +178,13 @@ class SpecialistAgent:
         }
 
     def _classify(self, setup: str) -> tuple[str, str]:
-        resp = self.client.messages.create(
+        return classify(
+            self.client,
             model=self.model,
-            max_tokens=200,
-            **anthropic_kwargs(self.model, 0.2),
-            messages=[{"role": "user", "content": CLASSIFIER_PROMPT.format(setup=setup)}],
+            prompt=CLASSIFIER_PROMPT.format(setup=setup),
+            label_pattern=r"MODE:\s*(A|DEFAULT)\b",
+            name="mode",
         )
-        text = first_text(resp)
-        m = re.search(r"MODE:\s*(A|DEFAULT)", text)
-        r = re.search(r"REASON:\s*(.+)", text)
-        mode = m.group(1) if m else "DEFAULT"
-        reason = r.group(1).strip() if r else ""
-        return mode, reason
 
     def utterance(self, dialogue: list[tuple[str, str]],
                   temperature: float = 0.7,
