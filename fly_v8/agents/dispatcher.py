@@ -12,11 +12,10 @@ Phase 2 dispatch:
 from __future__ import annotations
 
 import os
-import re
 
 import anthropic
 
-from .anthropic_compat import anthropic_kwargs, first_text
+from .anthropic_compat import classify
 from .keyconfig import anthropic_api_key, missing_key_message
 from .generalist import GeneralistAgent
 from .specialist import SpecialistAgent
@@ -63,18 +62,13 @@ class Dispatcher:
         self._specialist = SpecialistAgent()
 
     def _classify(self, setup: str) -> tuple[str, str]:
-        resp = self._classifier.messages.create(
+        return classify(
+            self._classifier,
             model=CLASSIFIER_MODEL,
-            max_tokens=200,
-            **anthropic_kwargs(CLASSIFIER_MODEL),
-            messages=[{"role": "user", "content": PHASE1_PROMPT.format(setup=setup)}],
+            prompt=PHASE1_PROMPT.format(setup=setup),
+            label_pattern=r"PHASE:\s*(GENERALIST|SPECIALIST)\b",
+            name="phase",
         )
-        text = first_text(resp)
-        m = re.search(r"PHASE:\s*(GENERALIST|SPECIALIST)", text)
-        r = re.search(r"REASON:\s*(.+)", text)
-        phase = m.group(1) if m else "SPECIALIST"
-        reason = r.group(1).strip() if r else ""
-        return phase, reason
 
     def utterance(self, dialogue: list[tuple[str, str]],
                   spice: str = "tuned") -> dict:
