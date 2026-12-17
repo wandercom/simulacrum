@@ -35,21 +35,7 @@ def _reply(text, stop_reason='end_turn'):
     return {'text_content': content, 'stop_reason': stop_reason}
 
 
-@unittest.skipIf(anthropic is None, 'anthropic SDK not installed')
-class ClassifierRecoveryTest(unittest.TestCase):
-    # (name, tag, valid label, other valid label)
-    CASES = [('phase', 'PHASE', 'GENERALIST', 'SPECIALIST'),
-             ('mode', 'MODE', 'A', 'DEFAULT')]
-
-    def setUp(self):
-        self.env = patch.dict(os.environ, {'ANTHROPIC_API_KEY': 'test-key'}, clear=True)
-        self.env.start()
-        from agents.dispatcher import Dispatcher
-        self.dispatcher = Dispatcher()
-
-    def tearDown(self):
-        self.env.stop()
-
+class MockClientMixin:
     def _client(self, replies):
         """SDK client whose transport returns `replies` in order and records requests."""
         self.sent = []
@@ -69,6 +55,22 @@ class ClassifierRecoveryTest(unittest.TestCase):
         return anthropic.Anthropic(
             api_key='test-key', max_retries=0,
             http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+@unittest.skipIf(anthropic is None, 'anthropic SDK not installed')
+class ClassifierRecoveryTest(MockClientMixin, unittest.TestCase):
+    # (name, tag, valid label, other valid label)
+    CASES = [('phase', 'PHASE', 'GENERALIST', 'SPECIALIST'),
+             ('mode', 'MODE', 'A', 'DEFAULT')]
+
+    def setUp(self):
+        self.env = patch.dict(os.environ, {'ANTHROPIC_API_KEY': 'test-key'}, clear=True)
+        self.env.start()
+        from agents.dispatcher import Dispatcher
+        self.dispatcher = Dispatcher()
+
+    def tearDown(self):
+        self.env.stop()
 
     def _classify(self, name, replies):
         client = self._client(replies)
@@ -136,6 +138,119 @@ class ClassifierRecoveryTest(unittest.TestCase):
         with self.assertRaises(ClassifierError):
             self._classify('mode', [_reply('MODE: ADVERSARIAL\nREASON: x'),
                                     _reply('MODE: ADVERSARIAL\nREASON: x')])
+
+    def test_conflicting_labels_are_retried_then_valid_reply_wins(self):
+        for name, tag, label, other in self.CASES:
+            with self.subTest(classifier=name):
+                got = self._classify(name, [
+                    _reply(f'{tag}: {label}\nREASON: fits.\n{tag}: {other}'),
+                    _reply(f'{tag}: {other}\nREASON: on reflection.'),
+                ])
+                self.assertEqual(got, (other, 'on reflection.'))
+                self.assertEqual([b['max_tokens'] for b in self.sent],
+                                 [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS])
+
+    def test_conflicting_labels_twice_raise(self):
+        for name, tag, label, other in self.CASES:
+            with self.subTest(classifier=name):
+                with self.assertRaisesRegex(ClassifierError, f'{name} classifier.*conflicting labels'):
+                    self._classify(name, [
+                        _reply(f'{tag}: {label}\nREASON: x\n{tag}: {other}'),
+                        _reply(f'{tag}: {other}\nREASON: no, {tag}: {label}'),
+                    ])
+                self.assertEqual(len(self.sent), 2)
+
+    def test_conflicting_label_inside_reason_counts(self):
+        # A second label anywhere in the reply is a second decision, not prose to ignore.
+        with self.assertRaisesRegex(ClassifierError, 'conflicting labels'):
+            self._classify('mode', [_reply('MODE: DEFAULT\nREASON: close to MODE: A but no invitation'),
+                                    _reply('MODE: DEFAULT\nREASON: close to MODE: A but no invitation')])
+
+    def test_same_label_repeated_is_one_decision(self):
+        for name, tag, label, _ in self.CASES:
+            with self.subTest(classifier=name):
+                got = self._classify(name, [_reply(f'{tag}: {label}\nREASON: fits.\n{tag}: {label}')])
+                self.assertEqual(got[0], label)
+                self.assertEqual(len(self.sent), 1)
+
+
+@unittest.skipIf(anthropic is None, 'anthropic SDK not installed')
+class EntryPointTest(MockClientMixin, unittest.TestCase):
+    """Conflicting labels through the public entry points: Dispatcher.utterance
+    (with a generalist configured, so the phase classifier runs) and
+    SpecialistAgent.utterance (mode classifier, then the reply)."""
+
+    DIALOG = [('Interlocutor', 'I define done as merged to main. Prove me wrong.')]
+
+    def setUp(self):
+        self.env = patch.dict(os.environ, {'ANTHROPIC_API_KEY': 'test-key',
+                                           'GENERALIST_MODEL': 'test-generalist',
+                                           'OPENAI_API_KEY': 'test-openai-key'}, clear=True)
+        self.env.start()
+        from agents.dispatcher import Dispatcher
+        self.dispatcher = Dispatcher()
+        self.assertIsNotNone(self.dispatcher._generalist)
+        # Never reach OpenAI from a test: record any routing to the generalist instead.
+        self.generalist_calls = []
+        self.dispatcher._generalist.utterance = lambda dialogue: self.generalist_calls.append(dialogue) or 'generalist'
+
+    def tearDown(self):
+        self.env.stop()
+
+    def _wire(self, replies):
+        client = self._client(replies)
+        self.dispatcher._classifier = client
+        self.dispatcher._specialist.client = client
+
+    def test_dispatcher_retries_conflicting_phase_then_routes(self):
+        self._wire([_reply('PHASE: GENERALIST\nREASON: x\nPHASE: SPECIALIST'),
+                    _reply('PHASE: SPECIALIST\nREASON: asks for judgment.'),
+                    _reply('MODE: DEFAULT\nREASON: no criterion.'),
+                    _reply('Over what period?')])
+        out = self.dispatcher.utterance(self.DIALOG)
+        self.assertEqual((out['phase'], out['phase_reason']), ('SPECIALIST', 'asks for judgment.'))
+        self.assertEqual((out['agent'], out['mode'], out['text']), ('v9.1', 'DEFAULT', 'Over what period?'))
+        self.assertEqual([b['max_tokens'] for b in self.sent],
+                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, CLASSIFIER_MAX_TOKENS, 1500])
+        self.assertEqual(self.generalist_calls, [])
+
+    def test_dispatcher_raises_when_phase_stays_ambiguous(self):
+        self._wire([_reply('PHASE: GENERALIST\nPHASE: SPECIALIST'),
+                    _reply('PHASE: SPECIALIST\nPHASE: GENERALIST')])
+        with self.assertRaisesRegex(ClassifierError, 'phase classifier.*conflicting labels'):
+            self.dispatcher.utterance(self.DIALOG)
+        self.assertEqual(len(self.sent), 2)  # nothing routed, no reply generated
+        self.assertEqual(self.generalist_calls, [])
+
+    def test_dispatcher_retries_conflicting_mode_then_replies(self):
+        self._wire([_reply('PHASE: SPECIALIST\nREASON: judgment.'),
+                    _reply('MODE: A\nREASON: x\nMODE: DEFAULT'),
+                    _reply('MODE: A\nREASON: criterion plus invitation.'),
+                    _reply('Merged code nobody can use is not done.')])
+        out = self.dispatcher.utterance(self.DIALOG)
+        self.assertEqual((out['phase'], out['mode']), ('SPECIALIST', 'A'))
+        self.assertEqual(out['text'], 'Merged code nobody can use is not done.')
+        self.assertEqual([b['max_tokens'] for b in self.sent],
+                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, 1500])
+        self.assertIn('MODE OVERRIDE', self.sent[-1]['system'][-1]['text'])
+        self.assertEqual(self.generalist_calls, [])
+
+    def test_specialist_retries_conflicting_mode_then_replies(self):
+        self._wire([_reply('MODE: DEFAULT\nREASON: x\nMODE: A'),
+                    _reply('MODE: A\nREASON: criterion plus invitation.'),
+                    _reply('Merged code nobody can use is not done.')])
+        out = self.dispatcher._specialist.utterance(self.DIALOG)
+        self.assertEqual((out['mode'], out['mode_reason']), ('A', 'criterion plus invitation.'))
+        self.assertEqual(out['text'], 'Merged code nobody can use is not done.')
+        self.assertEqual([b['max_tokens'] for b in self.sent],
+                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, 1500])
+        self.assertIn('MODE OVERRIDE', self.sent[-1]['system'][-1]['text'])
+
+    def test_specialist_raises_when_mode_stays_ambiguous(self):
+        self._wire([_reply('MODE: A\nMODE: DEFAULT'), _reply('MODE: DEFAULT\nMODE: A')])
+        with self.assertRaisesRegex(ClassifierError, 'mode classifier.*conflicting labels'):
+            self.dispatcher._specialist.utterance(self.DIALOG)
+        self.assertEqual(len(self.sent), 2)  # no reply request after the classifier failed
 
 
 if __name__ == '__main__':
