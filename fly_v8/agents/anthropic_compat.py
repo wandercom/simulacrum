@@ -37,9 +37,11 @@ def classify(client, *, model: str, prompt: str, label_pattern: str,
     """Run a one-shot `<TAG>: <label>` / `REASON:` classifier.
 
     A reply counts only if it finished normally (not at max_tokens) and
-    contains a label matching `label_pattern` (one capture group). Otherwise
-    the call is retried once with a larger budget; if that also fails,
-    ClassifierError is raised instead of silently picking a default.
+    contains exactly one decision: every match of `label_pattern` (one
+    capture group) names the same label. No label, a truncated reply, or two
+    different labels (for example both `MODE: A` and `MODE: DEFAULT`) is
+    retried once with a larger budget; if that also fails, ClassifierError is
+    raised instead of silently picking a default or the first match.
     """
     attempts = []
     for budget in (CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS):
@@ -54,13 +56,15 @@ def classify(client, *, model: str, prompt: str, label_pattern: str,
             text = first_text(resp)
         except TruncatedResponseError:
             text = ""
-        label = re.search(label_pattern, text)
-        if label and stop_reason != "max_tokens":
+        labels = sorted({m.group(1) for m in re.finditer(label_pattern, text)})
+        if len(labels) == 1 and stop_reason != "max_tokens":
             reason = re.search(r"REASON:\s*(.+)", text)
-            return label.group(1), reason.group(1).strip() if reason else ""
-        attempts.append(f"max_tokens={budget} stop_reason={stop_reason} text={text[:120]!r}")
+            return labels[0], reason.group(1).strip() if reason else ""
+        problem = (f"conflicting labels {labels}" if len(labels) > 1
+                   else "truncated" if stop_reason == "max_tokens" else "no label")
+        attempts.append(f"{problem} (max_tokens={budget} stop_reason={stop_reason} text={text[:120]!r})")
     raise ClassifierError(
-        f"{name} classifier gave no valid label in {len(attempts)} attempts: "
+        f"{name} classifier gave no single unambiguous label in {len(attempts)} attempts: "
         + "; ".join(attempts)
     )
 
