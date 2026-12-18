@@ -302,7 +302,6 @@ class ClassifierRecoveryTest(MockClientMixin, unittest.TestCase):
     def test_only_a_normal_finish_counts(self):
         # A valid label is never used unless stop_reason is end_turn.
         expected = {'refusal': 'refused',
-                    'model_context_window_exceeded': 'truncated: context window exceeded',
                     'max_tokens': 'truncated at max_tokens',
                     'pause_turn': "unexpected stop_reason 'pause_turn'",
                     'stop_sequence': "unexpected stop_reason 'stop_sequence'",
@@ -314,6 +313,24 @@ class ClassifierRecoveryTest(MockClientMixin, unittest.TestCase):
                     self._retry_then_valid(name, tag, bad, other)
                     with self.assertRaisesRegex(ClassifierError, f'{name} classifier.*{message}'):
                         self._classify(name, [bad, bad])
+
+    def test_context_window_exceeded_raises_without_retrying(self):
+        # Same prompt, bigger output budget frees no context: fail on the first call.
+        for name, tag, label, other in self.CASES:
+            with self.subTest(classifier=name):
+                bad = _reply(f'{tag}: {label}\nREASON: x', stop_reason='model_context_window_exceeded')
+                with self.assertRaisesRegex(ClassifierError,
+                                            f'{name} classifier.*in 1 attempts.*context window exceeded'):
+                    self._classify(name, [bad, _reply(f'{tag}: {other}\nREASON: would route.')])
+                self.assertEqual([b['max_tokens'] for b in self.sent], [CLASSIFIER_MAX_TOKENS])
+
+    def test_retryable_failure_then_context_window_exceeded_raises(self):
+        for name, tag, label, other in self.CASES:
+            with self.subTest(classifier=name):
+                with self.assertRaisesRegex(ClassifierError, 'in 2 attempts.*no .* line.*context window exceeded'):
+                    self._classify(name, [_reply('No decision here.'),
+                                          _reply(f'{tag}: {other}', stop_reason='model_context_window_exceeded')])
+                self.assertEqual(len(self.sent), 2)
 
     def test_label_only_in_a_later_block_is_found(self):
         for name, tag, label, _ in self.CASES:
@@ -474,23 +491,13 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
 
     # --- completion: only an end_turn result routes (refusal, context window) ---
 
-    def test_dispatcher_context_window_exceeded_then_completed_routes(self):
+    def test_dispatcher_context_window_exceeded_raises_without_routing(self):
         self._wire([_reply('PHASE: GENERALIST\nREASON: rec', stop_reason='model_context_window_exceeded'),
-                    _reply('PHASE: SPECIALIST\nREASON: asks for judgment.'),
-                    _reply('MODE: DEFAULT\nREASON: no criterion.'),
-                    _reply('Over what period?')])
-        out = self.dispatcher.utterance(self.DIALOG)
-        self.assertEqual((out['phase'], out['phase_reason']), ('SPECIALIST', 'asks for judgment.'))
-        self.assertEqual(out['text'], 'Over what period?')
-        self.assertEqual(self.generalist_calls, [])  # the truncated GENERALIST label never routed
-
-    def test_dispatcher_raises_when_context_window_is_exceeded_twice(self):
-        bad = _reply('PHASE: GENERALIST\nREASON: rec', stop_reason='model_context_window_exceeded')
-        self._wire([bad, bad])
-        with self.assertRaisesRegex(ClassifierError, 'phase classifier.*context window exceeded'):
+                    _reply('PHASE: SPECIALIST\nREASON: would route.')])
+        with self.assertRaisesRegex(ClassifierError, 'phase classifier.*in 1 attempts.*context window exceeded'):
             self.dispatcher.utterance(self.DIALOG)
-        self.assertEqual(len(self.sent), 2)
-        self.assertEqual(self.generalist_calls, [])
+        self.assertEqual([b['max_tokens'] for b in self.sent], [CLASSIFIER_MAX_TOKENS])  # no retry
+        self.assertEqual(self.generalist_calls, [])  # the truncated GENERALIST label never routed
 
     def test_dispatcher_refused_label_is_not_a_classification(self):
         self._wire([_reply('PHASE: GENERALIST\nREASON: x', stop_reason='refusal'),
@@ -516,14 +523,13 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
             self.dispatcher._specialist.utterance(self.DIALOG)
         self.assertEqual(len(self.sent), 2)  # no reply request
 
-    def test_specialist_context_window_exceeded_then_completed_replies(self):
+    def test_specialist_context_window_exceeded_raises_without_replying(self):
         self._wire([_reply('MODE: A\nREASON: crit', stop_reason='model_context_window_exceeded'),
-                    _reply('MODE: DEFAULT\nREASON: no invitation.'),
+                    _reply('MODE: DEFAULT\nREASON: would route.'),
                     _reply('Over what period?')])
-        out = self.dispatcher._specialist.utterance(self.DIALOG)
-        self.assertEqual(out['mode'], 'DEFAULT')
-        self.assertEqual([b['max_tokens'] for b in self.sent],
-                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, 1500])
+        with self.assertRaisesRegex(ClassifierError, 'mode classifier.*in 1 attempts.*context window exceeded'):
+            self.dispatcher._specialist.utterance(self.DIALOG)
+        self.assertEqual([b['max_tokens'] for b in self.sent], [CLASSIFIER_MAX_TOKENS])  # no retry, no reply
 
     def test_specialist_routes_when_reason_mentions_the_rejected_label(self):
         self._wire([_reply('MODE: DEFAULT\nREASON: not MODE: A, nothing invites debate.'),
