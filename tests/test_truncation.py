@@ -165,10 +165,21 @@ class InProcessTest(unittest.TestCase):
         dialog = {'dialog': [{'role': 'Interlocutor', 'text': 'q'}]}
         self.reply_stop = 'refusal'
         body = client.post('/chat', json=dialog).json()
-        self.assertEqual((body['response'], body['complete'], body['truncated']), (REPLY, False, False))
+        self.assertEqual((body['response'], body['complete'], body['truncated'], body['stop_reason']),
+                         (REPLY, False, False, 'refusal'))
         self.reply_stop = 'end_turn'
         body = client.post('/chat', json=dialog).json()
-        self.assertEqual((body['complete'], body['truncated']), (True, False))
+        self.assertEqual((body['complete'], body['truncated'], body['stop_reason']), (True, False, 'end_turn'))
+        client.close()
+
+    def test_chat_fails_loudly_when_completeness_is_missing(self):
+        # A dispatcher result without completeness must not be reported as complete or incomplete.
+        app = importlib.import_module('app')
+        client = TestClient(app.app, base_url='https://testserver', raise_server_exceptions=False)
+        partial = {'text': REPLY, 'agent': 'v9.1', 'phase': 'SPECIALIST', 'mode': 'DEFAULT'}
+        with patch.object(app.dispatcher, 'utterance', return_value=partial):
+            response = client.post('/chat', json={'dialog': [{'role': 'Interlocutor', 'text': 'q'}]})
+        self.assertEqual(response.status_code, 500)
         client.close()
 
     def test_complete_generalist_reply_is_not_truncated(self):
@@ -340,8 +351,13 @@ class WebPageTest(unittest.TestCase):
     def test_page_reads_the_flag_and_shows_a_note(self):
         self.assertIn('incomplete: data.complete === false', self.PAGE)
         self.assertIn('truncated: Boolean(data.truncated)', self.PAGE)
-        self.assertIn('${t.incomplete ? `<div class="truncated-note">', self.PAGE)
+        self.assertIn('${t.incomplete ? `<div class="truncated-note">${incompleteNote(t)}</div>`', self.PAGE)
         self.assertIn('Reply ended before finishing.', self.PAGE)
+
+    def test_page_names_a_refusal_like_the_cli(self):
+        self.assertIn("stopReason: data.stop_reason || null", self.PAGE)
+        self.assertIn("if (t.stopReason === 'refusal') return 'Reply was refused partway.';", self.PAGE)
+        self.assertIn('${incompleteNote(t)}', self.PAGE)
 
     def test_note_is_not_sent_back_as_dialog_text(self):
         # The page resends the whole dialog; only each turn's text goes back.

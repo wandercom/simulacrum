@@ -62,6 +62,9 @@ When the reply hit its limit, `/chat` also returns `"truncated": true` and the
 warning names the variable to raise; when the dialog filled the context window,
 it says to shorten the dialog; a refusal or other early stop is named as such.
 Replies read every text block, so a reply split across blocks is returned whole.
+The warning is the only thing on stderr, prefixed `sim:`. A caller that merges
+stderr into stdout (`2>&1`) gets it as the last line after the reply, which tells
+an agent the reply is incomplete; keep stderr separate to read only the reply.
 
 Chat sends dialog and the bundled examples to the configured model provider.
 The web app has no login. Its signed-cookie request cap is per browser; clearing

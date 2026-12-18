@@ -232,10 +232,16 @@
         <div class="turn">
           <div class="role ${t.role === 'user' ? 'user' : 'jeremy'}">${t.role === 'user' ? 'YOU' : 'JEREMY'}</div>
           <div class="text">${escapeHtml(t.text)}</div>
-          ${t.incomplete ? `<div class="truncated-note">${t.truncated ? 'Reply was cut off at the length limit.' : 'Reply ended before finishing.'}</div>` : ''}
+          ${t.incomplete ? `<div class="truncated-note">${incompleteNote(t)}</div>` : ''}
         </div>
       `).join('');
       chat.scrollTop = chat.scrollHeight;
+    }
+
+    function incompleteNote(t) {
+      if (t.truncated) return 'Reply was cut off at the length limit.';
+      if (t.stopReason === 'refusal') return 'Reply was refused partway.';
+      return 'Reply ended before finishing.';
     }
 
     function escapeHtml(s) {
@@ -277,7 +283,8 @@
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         dialog.push({ role: 'jeremy', text: data.response,
-                      incomplete: data.complete === false, truncated: Boolean(data.truncated) });
+                      incomplete: data.complete === false, truncated: Boolean(data.truncated),
+                      stopReason: data.stop_reason || null });
         render();
       } catch (err) {
         dialog.push({ role: 'jeremy', text: `<error: ${err.message}>` });

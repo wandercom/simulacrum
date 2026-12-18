@@ -125,7 +125,8 @@ class ChatResponse(BaseModel):
     mode: Optional[str] = None
     remaining: int
     complete: bool
-    truncated: bool = False
+    truncated: bool
+    stop_reason: Optional[str] = None
 
 
 @app.get("/")
@@ -174,8 +175,11 @@ async def chat(req: ChatRequest,
         response=out["text"],
         agent=out["agent"],
         phase=out["phase"],
-        complete=bool(out.get("complete")),
-        truncated=bool(out.get("truncated")),
+        # Indexed, not .get(): a dispatcher result without these is a bug, so it
+        # fails loudly instead of reporting a guessed completeness.
+        complete=out["complete"],
+        truncated=out["truncated"],
+        stop_reason=out["stop_reason"],
         mode=out.get("mode"),
         remaining=remaining,
     ).model_dump())
