@@ -26,7 +26,9 @@ def main():
     dialogue = [(role, text) for role, text in history]
     dialogue.append(('Interlocutor', question))
     out = Dispatcher().utterance(dialogue, spice=args.spice)
-    print(out['text'])
+    # Flush first: under `2>&1` stdout is block-buffered and stderr is not, so the
+    # warning would otherwise land before the reply.
+    print(out['text'], flush=True)
     if not out.get('complete'):
         print(incomplete_warning(out), file=sys.stderr)
 
@@ -42,9 +44,13 @@ def incomplete_warning(out):
     if stop_reason == 'model_context_window_exceeded':
         return ('sim: reply was cut off because the dialog filled the model context window; '
                 'shorten the dialog or --history.')
+    limit, ceiling = out.get('max_tokens'), out.get('max_tokens_ceiling')
+    if ceiling is not None and limit is not None and limit >= ceiling:
+        return (f'sim: reply was cut off at the {limit}-token output limit, the most sim can '
+                'request without streaming; ask for the rest in a follow-up.')
     variable = ('SIMULACRUM_GENERALIST_MAX_TOKENS' if out.get('agent') == 'v7-bare'
                 else 'SIMULACRUM_SPECIALIST_MAX_TOKENS')
-    return (f"sim: reply was cut off at the {out.get('max_tokens')}-token output limit; "
+    return (f"sim: reply was cut off at the {limit}-token output limit; "
             f'set {variable} higher for a complete reply.')
 
 

@@ -28,7 +28,7 @@ import anthropic
 
 from . import tokenconfig
 from .anthropic_compat import (
-    REPLY_COMPLETE_STOP_REASON, REPLY_TRUNCATED_STOP_REASONS, all_text, anthropic_kwargs, classify,
+    REPLY_COMPLETE_STOP_REASON, REPLY_TRUNCATED_STOP_REASONS, anthropic_kwargs, classify, reply_text,
 )
 from .keyconfig import anthropic_api_key, missing_key_message
 
@@ -169,10 +169,11 @@ def _build_system_prompt(spice: str, n_examples: int) -> str:
 class SpecialistAgent:
     def __init__(self, model: str = DEFAULT_MODEL, n_examples: int = 12, *,
                  max_tokens: int | None = None, classifier_max_tokens: int | None = None):
-        self._max_tokens = tokenconfig.specialist_max_tokens() if max_tokens is None else max_tokens
+        self._max_tokens = tokenconfig.specialist_max_tokens(model) if max_tokens is None else max_tokens
         self._classifier_max_tokens = (
-            tokenconfig.classifier_max_tokens() if classifier_max_tokens is None else classifier_max_tokens
+            tokenconfig.classifier_max_tokens(model) if classifier_max_tokens is None else classifier_max_tokens
         )
+        self._max_tokens_ceiling = tokenconfig.anthropic_ceiling(model)
         api_key = anthropic_api_key()
         if not api_key:
             raise RuntimeError(missing_key_message())
@@ -220,10 +221,10 @@ class SpecialistAgent:
             messages=[{"role": "user", "content": user_msg}],
         )
         stop_reason = getattr(resp, "stop_reason", None)
-        # Every text block: a reply can split its text, with or without thinking
-        # between. Empty if thinking used the whole budget.
-        return {"text": all_text(resp), "mode": mode, "mode_reason": reason, "spice": spice,
+        # Every text block, concatenated as written: a reply can split its text,
+        # with or without thinking between. Empty if thinking used the whole budget.
+        return {"text": reply_text(resp), "mode": mode, "mode_reason": reason, "spice": spice,
                 "stop_reason": stop_reason,
                 "complete": stop_reason == REPLY_COMPLETE_STOP_REASON,
                 "truncated": stop_reason in REPLY_TRUNCATED_STOP_REASONS,
-                "max_tokens": self._max_tokens}
+                "max_tokens": self._max_tokens, "max_tokens_ceiling": self._max_tokens_ceiling}

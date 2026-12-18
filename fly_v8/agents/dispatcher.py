@@ -19,7 +19,7 @@ from . import tokenconfig
 from .anthropic_compat import classify
 from .keyconfig import anthropic_api_key, missing_key_message
 from .generalist import GeneralistAgent
-from .specialist import SpecialistAgent
+from .specialist import DEFAULT_MODEL as SPECIALIST_MODEL, SpecialistAgent
 
 
 CLASSIFIER_MODEL = os.environ.get("SIMULACRUM_MODEL", "claude-sonnet-4-6").strip()
@@ -54,9 +54,10 @@ REASON: <one sentence>"""
 
 class Dispatcher:
     def __init__(self):
-        self._classifier_max_tokens = tokenconfig.classifier_max_tokens()
+        self._classifier_max_tokens = min(tokenconfig.classifier_max_tokens(CLASSIFIER_MODEL),
+                                          tokenconfig.classifier_max_tokens(SPECIALIST_MODEL))
         generalist_limit = tokenconfig.generalist_max_tokens()
-        specialist_limit = tokenconfig.specialist_max_tokens()
+        specialist_limit = tokenconfig.specialist_max_tokens(SPECIALIST_MODEL)
         api_key = anthropic_api_key()
         if not api_key:
             raise RuntimeError(missing_key_message("for classifier"))
@@ -96,10 +97,12 @@ class Dispatcher:
             return {"text": out["text"], "phase": phase, "phase_reason": reason,
                     "agent": "v7-bare", "mode": None, "spice": spice,
                     "stop_reason": out["stop_reason"], "complete": out["complete"],
-                    "truncated": out["truncated"], "max_tokens": out["max_tokens"]}
+                    "truncated": out["truncated"], "max_tokens": out["max_tokens"],
+                    "max_tokens_ceiling": out["max_tokens_ceiling"]}
         else:
             out = self._specialist.utterance(dialogue, spice=spice)
             return {"text": out["text"], "phase": phase, "phase_reason": reason,
                     "agent": "v9.1", "mode": out["mode"], "spice": spice,
                     "stop_reason": out["stop_reason"], "complete": out["complete"],
-                    "truncated": out["truncated"], "max_tokens": out["max_tokens"]}
+                    "truncated": out["truncated"], "max_tokens": out["max_tokens"],
+                    "max_tokens_ceiling": out["max_tokens_ceiling"]}

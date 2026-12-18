@@ -166,6 +166,28 @@ def generalist_env(**extra):
     return env
 
 
+
+# Tests here import the product fresh (sys.modules entries removed) to pick up
+# environment read at import. Put the original modules back afterwards, so other
+# test files keep the classes they imported (e.g. ClassifierError) whatever the
+# run order.
+_SAVED_PRODUCT_MODULES = {}
+
+
+def _is_product_module(name):
+    return name == 'app' or name == 'agents' or name.startswith('agents.')
+
+
+def setUpModule():
+    _SAVED_PRODUCT_MODULES.update({n: m for n, m in sys.modules.items() if _is_product_module(n)})
+
+
+def tearDownModule():
+    for name in [n for n in sys.modules if _is_product_module(n)]:
+        sys.modules.pop(name)
+    sys.modules.update(_SAVED_PRODUCT_MODULES)
+
+
 def unload_product():
     for name in list(sys.modules):
         if name == 'app' or name.startswith('agents'):

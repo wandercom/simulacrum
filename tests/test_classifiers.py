@@ -550,5 +550,38 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
         self.assertEqual(len(self.sent), 3)
         self.assertEqual(self.generalist_calls, [])
 
+
+@unittest.skipIf(anthropic is None, 'anthropic SDK not installed')
+class ConfiguredClassifierLimitTest(MockClientMixin, unittest.TestCase):
+    """A raised SIMULACRUM_CLASSIFIER_MAX_TOKENS reaches both requests of the retry."""
+
+    DIALOG = [('Interlocutor', 'I define done as merged to main. Prove me wrong.')]
+
+    def setUp(self):
+        self.env = patch.dict(os.environ, {'ANTHROPIC_API_KEY': 'test-key', 'GENERALIST_MODEL': 'g',
+                                           'OPENAI_API_KEY': 'o', 'SIMULACRUM_CLASSIFIER_MAX_TOKENS': '700'},
+                              clear=True)
+        self.env.start()
+        from agents.dispatcher import Dispatcher  # limits are read at construction, not import
+        self.dispatcher = Dispatcher()
+        self.dispatcher._generalist.utterance = lambda dialogue: 'generalist'
+
+    def tearDown(self):
+        self.env.stop()
+
+    def test_dispatcher_retries_phase_at_twice_the_configured_limit(self):
+        client = self._client([_reply('no decision here'), _reply('PHASE: SPECIALIST\nREASON: x'),
+                               _reply('MODE: DEFAULT\nREASON: x'), _reply('Over what period?')])
+        self.dispatcher._classifier = client
+        self.dispatcher._specialist.client = client
+        self.dispatcher.utterance(self.DIALOG)
+        self.assertEqual([b['max_tokens'] for b in self.sent], [700, 1400, 700, REPLY_MAX_TOKENS])
+
+    def test_specialist_retries_mode_at_twice_the_configured_limit(self):
+        self.dispatcher._specialist.client = self._client([
+            _reply('MODE: A | DEFAULT'), _reply('MODE: A\nREASON: x'), _reply('Merged is not done.')])
+        self.dispatcher._specialist.utterance(self.DIALOG)
+        self.assertEqual([b['max_tokens'] for b in self.sent], [700, 1400, REPLY_MAX_TOKENS])
+
 if __name__ == '__main__':
     unittest.main()

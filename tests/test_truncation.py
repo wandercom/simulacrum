@@ -32,6 +32,28 @@ sys.path.insert(0, str(ROOT / 'fly_v8'))
 
 from agents.tokenconfig import GENERALIST_DEFAULT, SPECIALIST_DEFAULT  # noqa: E402
 
+
+# Tests here import the product fresh (sys.modules entries removed) to pick up
+# environment read at import. Put the original modules back afterwards, so other
+# test files keep the classes they imported (e.g. ClassifierError) whatever the
+# run order.
+_SAVED_PRODUCT_MODULES = {}
+
+
+def _is_product_module(name):
+    return name == 'app' or name == 'agents' or name.startswith('agents.')
+
+
+def setUpModule():
+    _SAVED_PRODUCT_MODULES.update({n: m for n, m in sys.modules.items() if _is_product_module(n)})
+
+
+def tearDownModule():
+    for name in [n for n in sys.modules if _is_product_module(n)]:
+        sys.modules.pop(name)
+    sys.modules.update(_SAVED_PRODUCT_MODULES)
+
+
 REPLY = 'A reply that stops mid-'
 MODE_TEXT = 'MODE: DEFAULT\nREASON: no criterion.'
 PHASE_TEXT = {'specialist': 'PHASE: SPECIALIST\nREASON: judgment.',
@@ -55,10 +77,12 @@ def anthropic_reply(body, reply_stop, route='specialist', reply_blocks=None):
             'stop_sequence': None, 'usage': {'input_tokens': 1, 'output_tokens': 1}}
 
 
-def openai_reply(body, finish_reason):
+def openai_reply(body, finish_reason, refusal=None):
+    message = {'role': 'assistant', 'content': None if refusal else REPLY}
+    if refusal:
+        message['refusal'] = refusal
     return {'id': 'chatcmpl-test', 'object': 'chat.completion', 'created': 0, 'model': body['model'],
-            'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': REPLY},
-                         'finish_reason': finish_reason}]}
+            'choices': [{'index': 0, 'message': message, 'finish_reason': finish_reason}]}
 
 
 class InProcessTest(unittest.TestCase):
@@ -70,6 +94,7 @@ class InProcessTest(unittest.TestCase):
         self.sent = []
         self.reply_stop, self.route, self.finish_reason = 'end_turn', 'specialist', 'stop'
         self.reply_blocks = None
+        self.openai_refusal = None
 
         def make(http):
             original = http.Client.send
@@ -79,7 +104,8 @@ class InProcessTest(unittest.TestCase):
                     return original(client, request, *args, **kwargs)
                 body = json.loads(request.content)
                 self.sent.append(body)
-                payload = (openai_reply(body, self.finish_reason) if request.url.host == 'api.openai.com'
+                payload = (openai_reply(body, self.finish_reason, self.openai_refusal)
+                           if request.url.host == 'api.openai.com'
                            else anthropic_reply(body, self.reply_stop, self.route, self.reply_blocks))
                 return http.Response(200, request=request, json=payload)
             return send
@@ -129,13 +155,13 @@ class InProcessTest(unittest.TestCase):
         self.assertEqual((out['text'], out['truncated'], out['stop_reason']), ('', True, 'max_tokens'))
 
     def test_reply_split_across_text_blocks_is_returned_whole(self):
-        for blocks in ([{'type': 'text', 'text': 'Part one.'}, {'type': 'text', 'text': 'Part two: verdict.'}],
-                       [{'type': 'text', 'text': 'Part one.'}, {'type': 'thinking', 'thinking': '', 'signature': 's'},
+        for blocks in ([{'type': 'text', 'text': 'Part one. Part two: ver'}, {'type': 'text', 'text': 'dict.'}],
+                       [{'type': 'text', 'text': 'Part one. '}, {'type': 'thinking', 'thinking': '', 'signature': 's'},
                         {'type': 'text', 'text': 'Part two: verdict.'}]):
             with self.subTest(blocks=[b['type'] for b in blocks]):
                 self.reply_blocks = blocks
                 out = self.dispatcher().utterance([('Interlocutor', 'q')])
-                self.assertEqual(out['text'], 'Part one.\nPart two: verdict.')
+                self.assertEqual(out['text'], 'Part one. Part two: verdict.')
                 self.assertEqual((out['complete'], out['truncated']), (True, False))
 
     def test_only_end_turn_is_a_complete_specialist_reply(self):
@@ -158,6 +184,13 @@ class InProcessTest(unittest.TestCase):
                 out = self.dispatcher().utterance([('Interlocutor', 'q')])
                 self.assertEqual((out['agent'], out['complete'], out['truncated']),
                                  ('v7-bare', finish == 'stop', truncated))
+
+    def test_openai_refusal_with_finish_reason_stop_is_incomplete(self):
+        os.environ.update(GENERALIST_MODEL='test-generalist', OPENAI_API_KEY='test-openai-key')
+        self.route, self.finish_reason, self.openai_refusal = 'generalist', 'stop', "I can't help with that."
+        out = self.dispatcher().utterance([('Interlocutor', 'q')])
+        self.assertEqual((out['agent'], out['text'], out['complete'], out['truncated'], out['stop_reason']),
+                         ('v7-bare', "I can't help with that.", False, False, 'refusal'))
 
     def test_chat_reports_an_incomplete_reply_that_was_not_truncated(self):
         app = importlib.import_module('app')
@@ -225,7 +258,7 @@ class _Recorder(BaseHTTPRequestHandler):
 class CliTest(unittest.TestCase):
     """python run.py against a local stand-in for the Anthropic API."""
 
-    def run_cli(self, reply_stop, reply_blocks=None, **extra_env):
+    def run_cli(self, reply_stop, reply_blocks=None, merge_stderr=False, **extra_env):
         server = ThreadingHTTPServer(('127.0.0.1', 0), _Recorder)
         server.daemon_threads = True
         server.reply_stop = reply_stop
@@ -238,8 +271,10 @@ class CliTest(unittest.TestCase):
                        'ANTHROPIC_API_KEY': 'test-key',
                        'ANTHROPIC_BASE_URL': f'http://127.0.0.1:{server.server_address[1]}',
                        'PYTHONNOUSERSITE': '1', 'PYTHONSAFEPATH': '1', **extra_env}
+                streams = ({'stdout': subprocess.PIPE, 'stderr': subprocess.STDOUT} if merge_stderr
+                           else {'capture_output': True})
                 return subprocess.run([sys.executable, str(ROOT / 'run.py'), 'q'], cwd=ROOT, env=env,
-                                      capture_output=True, text=True, timeout=60, check=False)
+                                      text=True, timeout=60, check=False, **streams)
         finally:
             server.shutdown()
             server.server_close()
@@ -282,9 +317,23 @@ class CliTest(unittest.TestCase):
                 self.assertIn(f'ended before finishing (stop_reason={stop})', done.stderr)
 
     def test_split_reply_prints_whole_without_warning(self):
-        done = self.run_cli('end_turn', reply_blocks=[{'type': 'text', 'text': 'Part one.'},
-                                                     {'type': 'text', 'text': 'Part two: verdict.'}])
-        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, 'Part one.\nPart two: verdict.\n', ''))
+        done = self.run_cli('end_turn', reply_blocks=[{'type': 'text', 'text': 'Part one. Part two: ver'},
+                                                     {'type': 'text', 'text': 'dict.'}])
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, 'Part one. Part two: verdict.\n', ''))
+
+    def test_warning_follows_the_reply_when_stderr_is_merged(self):
+        done = self.run_cli('max_tokens', merge_stderr=True)
+        self.assertEqual(done.returncode, 0)
+        lines = done.stdout.splitlines()
+        self.assertEqual(lines[0], REPLY)
+        self.assertTrue(lines[1].startswith('sim: reply was cut off'), done.stdout)
+
+    def test_at_the_ceiling_the_warning_does_not_suggest_a_rejected_limit(self):
+        done = self.run_cli('max_tokens', SIMULACRUM_SPECIALIST_MAX_TOKENS='21333')
+        self.assertEqual((done.returncode, done.stdout), (0, REPLY + '\n'))
+        self.assertIn('21333-token output limit, the most sim can request without streaming', done.stderr)
+        self.assertIn('ask for the rest', done.stderr)
+        self.assertNotIn('set SIMULACRUM', done.stderr)
 
     def test_limit_above_the_non_streaming_ceiling_fails_before_any_request(self):
         done = self.run_cli('end_turn', SIMULACRUM_SPECIALIST_MAX_TOKENS='21334')
@@ -326,6 +375,56 @@ class TokenLimitBoundsTest(unittest.TestCase):
         send(MAX_NON_STREAMING_TOKENS)
         with self.assertRaisesRegex(ValueError, 'Streaming is required'):
             send(MAX_NON_STREAMING_TOKENS + 1)
+
+    def test_models_the_sdk_caps_lower_get_a_lower_ceiling(self):
+        from agents import tokenconfig
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(tokenconfig.anthropic_ceiling('claude-opus-4-0'), 8192)
+            self.assertEqual(tokenconfig.specialist_max_tokens('claude-opus-4-0'), 8192)
+            self.assertEqual(tokenconfig.classifier_max_tokens('claude-opus-4-0'), 200)
+            self.assertEqual(tokenconfig.anthropic_ceiling('claude-sonnet-4-6'), 21333)
+        with patch.dict(os.environ, {'SIMULACRUM_SPECIALIST_MAX_TOKENS': '8193'}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, 'at most 8192 for claude-opus-4-0'):
+                tokenconfig.specialist_max_tokens('claude-opus-4-0')
+        with patch.dict(os.environ, {'SIMULACRUM_CLASSIFIER_MAX_TOKENS': '4097'}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, 'at most 4096 for claude-opus-4-0'):
+                tokenconfig.classifier_max_tokens('claude-opus-4-0')
+
+    def test_every_per_model_ceiling_matches_the_installed_sdk(self):
+        import anthropic
+        from anthropic._constants import MODEL_NONSTREAMING_TOKENS
+        from agents import tokenconfig
+        http = httpx2 or httpx
+        ok = lambda request: http.Response(200, json={
+            'id': 'm', 'type': 'message', 'role': 'assistant', 'model': 'x',
+            'content': [{'type': 'text', 'text': 'ok'}], 'stop_reason': 'end_turn', 'stop_sequence': None,
+            'usage': {'input_tokens': 1, 'output_tokens': 1}})
+        client = anthropic.Anthropic(api_key='k', max_retries=0, http_client=http.Client(transport=http.MockTransport(ok)))
+        for model in list(MODEL_NONSTREAMING_TOKENS) + ['claude-sonnet-4-6', 'claude-opus-5-5']:
+            with self.subTest(model=model):
+                ceiling = tokenconfig.anthropic_ceiling(model)
+                send = lambda n: client.messages.create(model=model, max_tokens=n,
+                                                        messages=[{'role': 'user', 'content': 'hi'}])
+                send(ceiling)
+                self.assertLessEqual(1024, ceiling // 2 * 2)  # the classifier retry floor fits under this ceiling
+                with self.assertRaisesRegex(ValueError, 'Streaming is required'):
+                    send(ceiling + 1)
+
+    def test_dispatcher_rejects_a_limit_above_the_configured_models_ceiling(self):
+        # SIMULACRUM_MODEL is read at import, so import fresh, then put the original modules back.
+        saved = {name: mod for name, mod in sys.modules.items() if name == 'agents' or name.startswith('agents.')}
+        try:
+            with patch.dict(os.environ, {'ANTHROPIC_API_KEY': 'k', 'SIMULACRUM_MODEL': 'claude-opus-4-0',
+                                         'SIMULACRUM_SPECIALIST_MAX_TOKENS': '9000'}, clear=True):
+                for name in saved:
+                    sys.modules.pop(name, None)
+                from agents.dispatcher import Dispatcher
+                with self.assertRaisesRegex(RuntimeError, 'at most 8192 for claude-opus-4-0'):
+                    Dispatcher()
+        finally:
+            for name in [n for n in sys.modules if n == 'agents' or n.startswith('agents.')]:
+                sys.modules.pop(name)
+            sys.modules.update(saved)
 
     def test_classifier_retry_at_the_cap_still_fits(self):
         from agents.anthropic_compat import retry_max_tokens

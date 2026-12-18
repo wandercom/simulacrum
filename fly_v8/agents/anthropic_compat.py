@@ -1,15 +1,16 @@
 """Shared Anthropic request options and text extraction.
 
 Responses may lead with a thinking content block and may split their text
-across several text blocks, so replies and classifiers read every text block
-with `all_text` rather than assume `resp.content[0]`. `first_text` returns only
-the first non-blank text block and raises if thinking used up `max_tokens`
-before any text.
+across several text blocks, so nothing assumes `resp.content[0]`. Replies use
+`reply_text`, which concatenates the blocks exactly as written. Classifiers use
+`all_text`, which reads every block line by line.
 """
 
 from __future__ import annotations
 
 import re
+
+from .tokenconfig import CLASSIFIER_DEFAULT
 
 _CLAUDE_5_FAMILY = re.compile(r"^claude-(fable|opus|sonnet|haiku)-5($|-)")
 
@@ -28,15 +29,11 @@ REPLY_COMPLETE_STOP_REASON = "end_turn"
 REPLY_TRUNCATED_STOP_REASONS = frozenset({"max_tokens", "model_context_window_exceeded"})
 
 
-class TruncatedResponseError(RuntimeError):
-    """The model hit max_tokens before writing any text."""
-
-
 class ClassifierError(RuntimeError):
     """A classifier gave no usable label, even after its bounded retry."""
 
 
-CLASSIFIER_MAX_TOKENS = 200
+CLASSIFIER_MAX_TOKENS = CLASSIFIER_DEFAULT  # one source: tokenconfig
 CLASSIFIER_RETRY_MAX_TOKENS = 1024
 
 
@@ -135,19 +132,13 @@ def all_text(resp) -> str:
     )
 
 
-def first_text(resp) -> str:
-    """First non-blank text-type content block's text, stripped.
+def reply_text(resp) -> str:
+    """A reply's text: every text block concatenated as written, outer whitespace trimmed.
 
-    Empty string if the model wrote no text. Raises TruncatedResponseError if
-    it stopped at max_tokens without any non-blank text (thinking used the
-    budget).
+    Text blocks are contiguous pieces of one reply, so nothing is inserted
+    between them and nothing inside them is stripped (a block can end mid-word or
+    mid-code-line). Thinking and other non-text blocks are left out. Empty if
+    thinking used the whole budget.
     """
-    for block in resp.content:
-        if getattr(block, "type", "") == "text" and block.text.strip():
-            return block.text.strip()
-    if getattr(resp, "stop_reason", None) == "max_tokens":
-        raise TruncatedResponseError(
-            "model hit max_tokens before writing any text; raise max_tokens "
-            "or use a model whose thinking can be turned off"
-        )
-    return ""
+    return "".join(block.text for block in resp.content
+                   if getattr(block, "type", "") == "text").strip()

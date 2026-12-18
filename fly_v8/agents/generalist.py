@@ -62,8 +62,9 @@ class GeneralistAgent:
 
     def reply(self, dialogue: list[tuple[str, str]],
               temperature: float = 0.7) -> dict:
-        """The reply text, whether it finished normally ("stop"), and whether it
-        was cut off at the output limit ("length")."""
+        """The reply text, whether it finished normally ("stop" with no refusal),
+        and whether it was cut off at the output limit ("length"). A refusal can
+        arrive with finish_reason "stop"; it is reported as stop_reason "refusal"."""
         dialog_str = "\n\n".join(f"[{r}]: {t}" for r, t in dialogue)
         user_msg = f"{dialog_str}\n\n[Jeremy McEntire]: "
         resp = self.client.chat.completions.create(
@@ -76,8 +77,10 @@ class GeneralistAgent:
             max_tokens=self._max_tokens,
         )
         choice = resp.choices[0]
-        return {"text": (choice.message.content or "").strip(),
-                "stop_reason": choice.finish_reason,
-                "complete": choice.finish_reason == "stop",
-                "truncated": choice.finish_reason == "length",
-                "max_tokens": self._max_tokens}
+        refusal = getattr(choice.message, "refusal", None)
+        stop_reason = "refusal" if refusal else choice.finish_reason
+        return {"text": (choice.message.content or refusal or "").strip(),
+                "stop_reason": stop_reason,
+                "complete": stop_reason == "stop",
+                "truncated": stop_reason == "length",
+                "max_tokens": self._max_tokens, "max_tokens_ceiling": None}

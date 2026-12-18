@@ -51,9 +51,10 @@ this repository. Run `python run.py --help` for options.
 
 Token limits must be positive integers. Empty or whitespace-only values use the
 defaults. The specialist limit can be at most `21333` and the classifier limit at
-most `10666` (the Anthropic SDK requires streaming above that; a classifier
-retry doubles its limit). Startup validates all three limits, even when
-optional recall is disabled.
+most `10666`, lower for models the Anthropic SDK caps further (Opus 4 and 4.1:
+`8192` and `4096`); the SDK requires streaming above that. A classifier call
+that fails is retried once with the larger of `1024` or twice its limit.
+Startup validates all three limits, even when optional recall is disabled.
 
 A reply is complete only when it ends normally. An incomplete reply is
 returned, not dropped, and marked: the CLI prints it on stdout and one warning
