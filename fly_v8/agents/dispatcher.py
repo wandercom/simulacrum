@@ -92,10 +92,14 @@ class Dispatcher:
             # Generalist register is set by its own system prompt; spice toggle
             # only meaningfully affects the specialist where the few-shot pool
             # is doing the register work.
-            text = self._generalist.utterance(dialogue)
-            return {"text": text, "phase": phase, "phase_reason": reason,
-                    "agent": "v7-bare", "mode": None, "spice": spice}
+            out = self._generalist.reply(dialogue)
+            return {"text": out["text"], "phase": phase, "phase_reason": reason,
+                    "agent": "v7-bare", "mode": None, "spice": spice,
+                    "stop_reason": out["stop_reason"], "truncated": out["truncated"],
+                    "max_tokens": out["max_tokens"]}
         else:
             out = self._specialist.utterance(dialogue, spice=spice)
             return {"text": out["text"], "phase": phase, "phase_reason": reason,
-                    "agent": "v9.1", "mode": out["mode"], "spice": spice}
+                    "agent": "v9.1", "mode": out["mode"], "spice": spice,
+                    "stop_reason": out["stop_reason"], "truncated": out["truncated"],
+                    "max_tokens": out["max_tokens"]}

@@ -124,6 +124,7 @@ class ChatResponse(BaseModel):
     phase: str
     mode: Optional[str] = None
     remaining: int
+    truncated: bool = False
 
 
 @app.get("/")
@@ -172,6 +173,7 @@ async def chat(req: ChatRequest,
         response=out["text"],
         agent=out["agent"],
         phase=out["phase"],
+        truncated=bool(out.get("truncated")),
         mode=out.get("mode"),
         remaining=remaining,
     ).model_dump())

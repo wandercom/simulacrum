@@ -52,6 +52,12 @@ this repository. Run `python run.py --help` for options.
 Token limits must be positive integers. Empty or whitespace-only values use the
 defaults. Startup validates all three limits, even when optional recall is disabled.
 
+A reply that still hits its limit is returned, not dropped, and is marked as cut
+off: the CLI prints it on stdout and one warning line on stderr naming the
+variable to raise (exit status stays 0), and `/chat` returns `"truncated": true`.
+If the dialog filled the model's context window instead, the warning says to
+shorten the dialog.
+
 Chat sends dialog and the bundled examples to the configured model provider.
 The web app has no login. Its signed-cookie request cap is per browser; clearing
 cookies resets it. Bind locally for development. A shared deployment needs its

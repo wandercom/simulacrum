@@ -20,6 +20,10 @@ def anthropic_kwargs(model: str) -> dict:
     return {}
 
 
+# Stop reasons that mean a reply was cut off rather than finished.
+REPLY_TRUNCATED_STOP_REASONS = frozenset({"max_tokens", "model_context_window_exceeded"})
+
+
 class TruncatedResponseError(RuntimeError):
     """The model hit max_tokens before writing any text."""
 

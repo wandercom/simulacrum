@@ -58,6 +58,11 @@ class GeneralistAgent:
 
     def utterance(self, dialogue: list[tuple[str, str]],
                   temperature: float = 0.7) -> str:
+        return self.reply(dialogue, temperature)["text"]
+
+    def reply(self, dialogue: list[tuple[str, str]],
+              temperature: float = 0.7) -> dict:
+        """The reply text plus whether it was cut off at the output limit."""
         dialog_str = "\n\n".join(f"[{r}]: {t}" for r, t in dialogue)
         user_msg = f"{dialog_str}\n\n[Jeremy McEntire]: "
         resp = self.client.chat.completions.create(
@@ -69,4 +74,8 @@ class GeneralistAgent:
             temperature=temperature,
             max_tokens=self._max_tokens,
         )
-        return resp.choices[0].message.content.strip()
+        choice = resp.choices[0]
+        return {"text": (choice.message.content or "").strip(),
+                "stop_reason": choice.finish_reason,
+                "truncated": choice.finish_reason == "length",
+                "max_tokens": self._max_tokens}

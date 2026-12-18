@@ -27,7 +27,7 @@ from pathlib import Path
 import anthropic
 
 from . import tokenconfig
-from .anthropic_compat import anthropic_kwargs, classify, first_text
+from .anthropic_compat import REPLY_TRUNCATED_STOP_REASONS, anthropic_kwargs, classify, first_text
 from .keyconfig import anthropic_api_key, missing_key_message
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -217,4 +217,7 @@ class SpecialistAgent:
             system=system_blocks,
             messages=[{"role": "user", "content": user_msg}],
         )
-        return {"text": first_text(resp), "mode": mode, "mode_reason": reason, "spice": spice}
+        stop_reason = getattr(resp, "stop_reason", None)
+        return {"text": first_text(resp), "mode": mode, "mode_reason": reason, "spice": spice,
+                "stop_reason": stop_reason, "truncated": stop_reason in REPLY_TRUNCATED_STOP_REASONS,
+                "max_tokens": self._max_tokens}

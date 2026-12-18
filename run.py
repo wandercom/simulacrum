@@ -25,7 +25,21 @@ def main():
     from agents.dispatcher import Dispatcher
     dialogue = [(role, text) for role, text in history]
     dialogue.append(('Interlocutor', question))
-    print(Dispatcher().utterance(dialogue, spice=args.spice)['text'])
+    out = Dispatcher().utterance(dialogue, spice=args.spice)
+    print(out['text'])
+    if out.get('truncated'):
+        print(truncation_warning(out), file=sys.stderr)
+
+
+def truncation_warning(out):
+    """One stderr line saying the reply was cut off and what to change."""
+    if out.get('stop_reason') == 'model_context_window_exceeded':
+        return ('sim: reply was cut off because the dialog filled the model context window; '
+                'shorten the dialog or --history.')
+    variable = ('SIMULACRUM_GENERALIST_MAX_TOKENS' if out.get('agent') == 'v7-bare'
+                else 'SIMULACRUM_SPECIALIST_MAX_TOKENS')
+    return (f"sim: reply was cut off at the {out.get('max_tokens')}-token output limit; "
+            f'set {variable} higher for a complete reply.')
 
 
 if __name__ == '__main__':
