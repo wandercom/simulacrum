@@ -1,9 +1,10 @@
 """Shared Anthropic request options and text extraction.
 
-Responses may lead with a thinking content block, so callers scan for the
-first non-blank text-type block rather than assume `resp.content[0]`. If
-thinking uses up `max_tokens` before any text, `first_text` raises instead of
-returning "" so callers don't silently fall back.
+Responses may lead with a thinking content block and may split their text
+across several text blocks, so replies and classifiers read every text block
+with `all_text` rather than assume `resp.content[0]`. `first_text` returns only
+the first non-blank text block and raises if thinking used up `max_tokens`
+before any text.
 """
 
 from __future__ import annotations
@@ -20,7 +21,10 @@ def anthropic_kwargs(model: str) -> dict:
     return {}
 
 
-# Stop reasons that mean a reply was cut off rather than finished.
+# A reply is complete only when it ends normally. Any other stop (a limit, a
+# refusal, a pause, or none) means the text is incomplete. Truncated is the
+# subset where a limit cut it off.
+REPLY_COMPLETE_STOP_REASON = "end_turn"
 REPLY_TRUNCATED_STOP_REASONS = frozenset({"max_tokens", "model_context_window_exceeded"})
 
 

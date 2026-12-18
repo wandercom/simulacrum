@@ -55,11 +55,13 @@ most `10666` (the Anthropic SDK requires streaming above that; a classifier
 retry doubles its limit). Startup validates all three limits, even when
 optional recall is disabled.
 
-A reply that still hits its limit is returned, not dropped, and is marked as cut
-off: the CLI prints it on stdout and one warning line on stderr naming the
-variable to raise (exit status stays 0), and `/chat` returns `"truncated": true`.
-If the dialog filled the model's context window instead, the warning says to
-shorten the dialog.
+A reply is complete only when it ends normally. An incomplete reply is
+returned, not dropped, and marked: the CLI prints it on stdout and one warning
+line on stderr (exit status stays 0), and `/chat` returns `"complete": false`.
+When the reply hit its limit, `/chat` also returns `"truncated": true` and the
+warning names the variable to raise; when the dialog filled the context window,
+it says to shorten the dialog; a refusal or other early stop is named as such.
+Replies read every text block, so a reply split across blocks is returned whole.
 
 Chat sends dialog and the bundled examples to the configured model provider.
 The web app has no login. Its signed-cookie request cap is per browser; clearing

@@ -62,7 +62,8 @@ class GeneralistAgent:
 
     def reply(self, dialogue: list[tuple[str, str]],
               temperature: float = 0.7) -> dict:
-        """The reply text plus whether it was cut off at the output limit."""
+        """The reply text, whether it finished normally ("stop"), and whether it
+        was cut off at the output limit ("length")."""
         dialog_str = "\n\n".join(f"[{r}]: {t}" for r, t in dialogue)
         user_msg = f"{dialog_str}\n\n[Jeremy McEntire]: "
         resp = self.client.chat.completions.create(
@@ -77,5 +78,6 @@ class GeneralistAgent:
         choice = resp.choices[0]
         return {"text": (choice.message.content or "").strip(),
                 "stop_reason": choice.finish_reason,
+                "complete": choice.finish_reason == "stop",
                 "truncated": choice.finish_reason == "length",
                 "max_tokens": self._max_tokens}

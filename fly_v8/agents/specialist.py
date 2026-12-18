@@ -28,7 +28,7 @@ import anthropic
 
 from . import tokenconfig
 from .anthropic_compat import (
-    REPLY_TRUNCATED_STOP_REASONS, TruncatedResponseError, anthropic_kwargs, classify, first_text,
+    REPLY_COMPLETE_STOP_REASON, REPLY_TRUNCATED_STOP_REASONS, all_text, anthropic_kwargs, classify,
 )
 from .keyconfig import anthropic_api_key, missing_key_message
 
@@ -220,10 +220,10 @@ class SpecialistAgent:
             messages=[{"role": "user", "content": user_msg}],
         )
         stop_reason = getattr(resp, "stop_reason", None)
-        try:
-            text = first_text(resp)
-        except TruncatedResponseError:
-            text = ""  # thinking used the whole budget; reported below as truncated
-        return {"text": text, "mode": mode, "mode_reason": reason, "spice": spice,
-                "stop_reason": stop_reason, "truncated": stop_reason in REPLY_TRUNCATED_STOP_REASONS,
+        # Every text block: a reply can split its text, with or without thinking
+        # between. Empty if thinking used the whole budget.
+        return {"text": all_text(resp), "mode": mode, "mode_reason": reason, "spice": spice,
+                "stop_reason": stop_reason,
+                "complete": stop_reason == REPLY_COMPLETE_STOP_REASON,
+                "truncated": stop_reason in REPLY_TRUNCATED_STOP_REASONS,
                 "max_tokens": self._max_tokens}

@@ -27,13 +27,19 @@ def main():
     dialogue.append(('Interlocutor', question))
     out = Dispatcher().utterance(dialogue, spice=args.spice)
     print(out['text'])
-    if out.get('truncated'):
-        print(truncation_warning(out), file=sys.stderr)
+    if not out.get('complete'):
+        print(incomplete_warning(out), file=sys.stderr)
 
 
-def truncation_warning(out):
-    """One stderr line saying the reply was cut off and what to change."""
-    if out.get('stop_reason') == 'model_context_window_exceeded':
+def incomplete_warning(out):
+    """One stderr line saying why the reply above is incomplete and what to change."""
+    stop_reason = out.get('stop_reason')
+    if not out.get('truncated'):
+        if stop_reason == 'refusal':
+            return 'sim: reply was refused partway (stop_reason=refusal); the text above is incomplete.'
+        return (f'sim: reply ended before finishing (stop_reason={stop_reason}); '
+                'the text above may be incomplete.')
+    if stop_reason == 'model_context_window_exceeded':
         return ('sim: reply was cut off because the dialog filled the model context window; '
                 'shorten the dialog or --history.')
     variable = ('SIMULACRUM_GENERALIST_MAX_TOKENS' if out.get('agent') == 'v7-bare'

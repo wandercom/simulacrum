@@ -128,6 +128,49 @@ class InProcessTest(unittest.TestCase):
         out = self.dispatcher().utterance([('Interlocutor', 'q')])
         self.assertEqual((out['text'], out['truncated'], out['stop_reason']), ('', True, 'max_tokens'))
 
+    def test_reply_split_across_text_blocks_is_returned_whole(self):
+        for blocks in ([{'type': 'text', 'text': 'Part one.'}, {'type': 'text', 'text': 'Part two: verdict.'}],
+                       [{'type': 'text', 'text': 'Part one.'}, {'type': 'thinking', 'thinking': '', 'signature': 's'},
+                        {'type': 'text', 'text': 'Part two: verdict.'}]):
+            with self.subTest(blocks=[b['type'] for b in blocks]):
+                self.reply_blocks = blocks
+                out = self.dispatcher().utterance([('Interlocutor', 'q')])
+                self.assertEqual(out['text'], 'Part one.\nPart two: verdict.')
+                self.assertEqual((out['complete'], out['truncated']), (True, False))
+
+    def test_only_end_turn_is_a_complete_specialist_reply(self):
+        for stop, truncated in (('end_turn', False), ('max_tokens', True),
+                                ('model_context_window_exceeded', True), ('refusal', False),
+                                ('pause_turn', False), ('stop_sequence', False), (None, False)):
+            with self.subTest(stop_reason=stop):
+                self.reply_stop = stop
+                out = self.dispatcher().utterance([('Interlocutor', 'q')])
+                self.assertEqual((out['text'], out['stop_reason']), (REPLY, stop))
+                self.assertEqual((out['complete'], out['truncated']), (stop == 'end_turn', truncated))
+
+    def test_only_stop_is_a_complete_generalist_reply(self):
+        os.environ.update(GENERALIST_MODEL='test-generalist', OPENAI_API_KEY='test-openai-key')
+        self.route = 'generalist'
+        for finish, truncated in (('stop', False), ('length', True), ('content_filter', False),
+                                  ('tool_calls', False), (None, False)):
+            with self.subTest(finish_reason=finish):
+                self.finish_reason = finish
+                out = self.dispatcher().utterance([('Interlocutor', 'q')])
+                self.assertEqual((out['agent'], out['complete'], out['truncated']),
+                                 ('v7-bare', finish == 'stop', truncated))
+
+    def test_chat_reports_an_incomplete_reply_that_was_not_truncated(self):
+        app = importlib.import_module('app')
+        client = TestClient(app.app, base_url='https://testserver')
+        dialog = {'dialog': [{'role': 'Interlocutor', 'text': 'q'}]}
+        self.reply_stop = 'refusal'
+        body = client.post('/chat', json=dialog).json()
+        self.assertEqual((body['response'], body['complete'], body['truncated']), (REPLY, False, False))
+        self.reply_stop = 'end_turn'
+        body = client.post('/chat', json=dialog).json()
+        self.assertEqual((body['complete'], body['truncated']), (True, False))
+        client.close()
+
     def test_complete_generalist_reply_is_not_truncated(self):
         os.environ.update(GENERALIST_MODEL='test-generalist', OPENAI_API_KEY='test-openai-key')
         self.route = 'generalist'
@@ -214,6 +257,24 @@ class CliTest(unittest.TestCase):
         self.assertIn('output limit', done.stderr)
         self.assertNotIn('Traceback', done.stderr)
 
+    def test_refusal_is_named_on_stderr(self):
+        done = self.run_cli('refusal')
+        self.assertEqual((done.returncode, done.stdout), (0, REPLY + '\n'))
+        self.assertIn('refused partway (stop_reason=refusal)', done.stderr)
+        self.assertNotIn('MAX_TOKENS', done.stderr)
+
+    def test_other_early_stops_are_named_on_stderr(self):
+        for stop in ('pause_turn', None):
+            with self.subTest(stop_reason=stop):
+                done = self.run_cli(stop)
+                self.assertEqual((done.returncode, done.stdout), (0, REPLY + '\n'))
+                self.assertIn(f'ended before finishing (stop_reason={stop})', done.stderr)
+
+    def test_split_reply_prints_whole_without_warning(self):
+        done = self.run_cli('end_turn', reply_blocks=[{'type': 'text', 'text': 'Part one.'},
+                                                     {'type': 'text', 'text': 'Part two: verdict.'}])
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, 'Part one.\nPart two: verdict.\n', ''))
+
     def test_limit_above_the_non_streaming_ceiling_fails_before_any_request(self):
         done = self.run_cli('end_turn', SIMULACRUM_SPECIALIST_MAX_TOKENS='21334')
         self.assertNotEqual(done.returncode, 0)
@@ -240,6 +301,21 @@ class TokenLimitBoundsTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'SIMULACRUM_CLASSIFIER_MAX_TOKENS must be at most 10666'):
             self.limit('classifier_max_tokens', 10667)
 
+    def test_cap_matches_the_installed_sdk(self):
+        # Ask the SDK itself, so an upgrade that moves its threshold fails here.
+        import anthropic
+        client = anthropic.Anthropic(api_key='k', max_retries=0, http_client=(httpx2 or httpx).Client(
+            transport=(httpx2 or httpx).MockTransport(lambda request: (httpx2 or httpx).Response(200, json={
+                'id': 'm', 'type': 'message', 'role': 'assistant', 'model': 'claude-sonnet-4-6',
+                'content': [{'type': 'text', 'text': 'ok'}], 'stop_reason': 'end_turn', 'stop_sequence': None,
+                'usage': {'input_tokens': 1, 'output_tokens': 1}}))))
+        from agents.tokenconfig import MAX_NON_STREAMING_TOKENS
+        send = lambda n: client.messages.create(model='claude-sonnet-4-6', max_tokens=n,
+                                                messages=[{'role': 'user', 'content': 'hi'}])
+        send(MAX_NON_STREAMING_TOKENS)
+        with self.assertRaisesRegex(ValueError, 'Streaming is required'):
+            send(MAX_NON_STREAMING_TOKENS + 1)
+
     def test_classifier_retry_at_the_cap_still_fits(self):
         from agents.anthropic_compat import retry_max_tokens
         from agents.tokenconfig import CLASSIFIER_MAX, MAX_NON_STREAMING_TOKENS
@@ -262,8 +338,10 @@ class WebPageTest(unittest.TestCase):
     PAGE = (ROOT / 'fly_v8' / 'static' / 'index.html').read_text()
 
     def test_page_reads_the_flag_and_shows_a_note(self):
+        self.assertIn('incomplete: data.complete === false', self.PAGE)
         self.assertIn('truncated: Boolean(data.truncated)', self.PAGE)
-        self.assertIn("t.truncated ? '<div class=\"truncated-note\">", self.PAGE)
+        self.assertIn('${t.incomplete ? `<div class="truncated-note">', self.PAGE)
+        self.assertIn('Reply ended before finishing.', self.PAGE)
 
     def test_note_is_not_sent_back_as_dialog_text(self):
         # The page resends the whole dialog; only each turn's text goes back.
