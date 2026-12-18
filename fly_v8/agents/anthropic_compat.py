@@ -36,9 +36,10 @@ def classify(client, *, model: str, prompt: str, label_pattern: str,
              name: str) -> tuple[str, str]:
     """Run a one-shot `<TAG>: <label>` / `REASON:` classifier.
 
-    A reply counts only if it finished normally (not at max_tokens) and
-    contains exactly one decision: every match of `label_pattern` (one
-    capture group) names the same label. No label, a truncated reply, or two
+    The whole reply is validated: the text of every text block, not just the
+    first. A reply counts only if it finished normally (not at max_tokens)
+    and contains exactly one decision: every match of `label_pattern` (one
+    capture group), in any text block, names the same label. No label, a truncated reply, or two
     different labels (for example both `MODE: A` and `MODE: DEFAULT`) is
     retried once with a larger budget; if that also fails, ClassifierError is
     raised instead of silently picking a default or the first match.
@@ -52,10 +53,7 @@ def classify(client, *, model: str, prompt: str, label_pattern: str,
             messages=[{"role": "user", "content": prompt}],
         )
         stop_reason = getattr(resp, "stop_reason", None)
-        try:
-            text = first_text(resp)
-        except TruncatedResponseError:
-            text = ""
+        text = all_text(resp)
         labels = sorted({m.group(1) for m in re.finditer(label_pattern, text)})
         if len(labels) == 1 and stop_reason != "max_tokens":
             reason = re.search(r"REASON:\s*(.+)", text)
@@ -66,6 +64,17 @@ def classify(client, *, model: str, prompt: str, label_pattern: str,
     raise ClassifierError(
         f"{name} classifier gave no single unambiguous label in {len(attempts)} attempts: "
         + "; ".join(attempts)
+    )
+
+
+def all_text(resp) -> str:
+    """Every text-type content block's text, stripped and joined with newlines.
+
+    Thinking and other non-text blocks are not output and are left out.
+    """
+    return "\n".join(
+        block.text.strip() for block in resp.content
+        if getattr(block, "type", "") == "text" and block.text.strip()
     )
 
 
