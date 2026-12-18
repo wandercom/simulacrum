@@ -50,7 +50,10 @@ this repository. Run `python run.py --help` for options.
 - `TURNSTILE_SECRET` and `TURNSTILE_SITE_KEY`: optional browser bot check.
 
 Token limits must be positive integers. Empty or whitespace-only values use the
-defaults. Startup validates all three limits, even when optional recall is disabled.
+defaults. The specialist limit can be at most `21333` and the classifier limit at
+most `10666` (the Anthropic SDK requires streaming above that; a classifier
+retry doubles its limit). Startup validates all three limits, even when
+optional recall is disabled.
 
 A reply that still hits its limit is returned, not dropped, and is marked as cut
 off: the CLI prints it on stdout and one warning line on stderr naming the

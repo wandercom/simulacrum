@@ -38,7 +38,7 @@ PHASE_TEXT = {'specialist': 'PHASE: SPECIALIST\nREASON: judgment.',
               'generalist': 'PHASE: GENERALIST\nREASON: recall.'}
 
 
-def anthropic_reply(body, reply_stop, route='specialist'):
+def anthropic_reply(body, reply_stop, route='specialist', reply_blocks=None):
     text = body['messages'][0]['content']
     if text.startswith('Determine whether'):
         content, stop = MODE_TEXT, 'end_turn'
@@ -46,6 +46,10 @@ def anthropic_reply(body, reply_stop, route='specialist'):
         content, stop = PHASE_TEXT[route], 'end_turn'
     else:
         content, stop = REPLY, reply_stop
+        if reply_blocks is not None:
+            return {'id': 'msg_test', 'type': 'message', 'role': 'assistant', 'model': body['model'],
+                    'content': reply_blocks, 'stop_reason': stop, 'stop_sequence': None,
+                    'usage': {'input_tokens': 1, 'output_tokens': 1}}
     return {'id': 'msg_test', 'type': 'message', 'role': 'assistant', 'model': body['model'],
             'content': [{'type': 'text', 'text': content}], 'stop_reason': stop,
             'stop_sequence': None, 'usage': {'input_tokens': 1, 'output_tokens': 1}}
@@ -65,6 +69,7 @@ class InProcessTest(unittest.TestCase):
         self.env.start()
         self.sent = []
         self.reply_stop, self.route, self.finish_reason = 'end_turn', 'specialist', 'stop'
+        self.reply_blocks = None
 
         def make(http):
             original = http.Client.send
@@ -75,7 +80,7 @@ class InProcessTest(unittest.TestCase):
                 body = json.loads(request.content)
                 self.sent.append(body)
                 payload = (openai_reply(body, self.finish_reason) if request.url.host == 'api.openai.com'
-                           else anthropic_reply(body, self.reply_stop, self.route))
+                           else anthropic_reply(body, self.reply_stop, self.route, self.reply_blocks))
                 return http.Response(200, request=request, json=payload)
             return send
 
@@ -118,6 +123,11 @@ class InProcessTest(unittest.TestCase):
         self.assertEqual((out['agent'], out['text'], out['truncated'], out['stop_reason'], out['max_tokens']),
                          ('v7-bare', REPLY, True, 'length', GENERALIST_DEFAULT))
 
+    def test_thinking_that_uses_the_whole_budget_is_a_truncated_empty_reply(self):
+        self.reply_stop, self.reply_blocks = 'max_tokens', []
+        out = self.dispatcher().utterance([('Interlocutor', 'q')])
+        self.assertEqual((out['text'], out['truncated'], out['stop_reason']), ('', True, 'max_tokens'))
+
     def test_complete_generalist_reply_is_not_truncated(self):
         os.environ.update(GENERALIST_MODEL='test-generalist', OPENAI_API_KEY='test-openai-key')
         self.route = 'generalist'
@@ -146,7 +156,8 @@ class _Recorder(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        data = json.dumps(anthropic_reply(body, self.server.reply_stop)).encode()
+        data = json.dumps(anthropic_reply(body, self.server.reply_stop,
+                                          reply_blocks=self.server.reply_blocks)).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(data)))
@@ -160,10 +171,11 @@ class _Recorder(BaseHTTPRequestHandler):
 class CliTest(unittest.TestCase):
     """python run.py against a local stand-in for the Anthropic API."""
 
-    def run_cli(self, reply_stop):
+    def run_cli(self, reply_stop, reply_blocks=None, **extra_env):
         server = ThreadingHTTPServer(('127.0.0.1', 0), _Recorder)
         server.daemon_threads = True
         server.reply_stop = reply_stop
+        server.reply_blocks = reply_blocks
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -171,7 +183,7 @@ class CliTest(unittest.TestCase):
                 env = {'PATH': '/usr/bin:/bin', 'HOME': home, 'TMPDIR': home,
                        'ANTHROPIC_API_KEY': 'test-key',
                        'ANTHROPIC_BASE_URL': f'http://127.0.0.1:{server.server_address[1]}',
-                       'PYTHONNOUSERSITE': '1', 'PYTHONSAFEPATH': '1'}
+                       'PYTHONNOUSERSITE': '1', 'PYTHONSAFEPATH': '1', **extra_env}
                 return subprocess.run([sys.executable, str(ROOT / 'run.py'), 'q'], cwd=ROOT, env=env,
                                       capture_output=True, text=True, timeout=60, check=False)
         finally:
@@ -195,6 +207,68 @@ class CliTest(unittest.TestCase):
         self.assertIn('context window', done.stderr)
         self.assertNotIn('MAX_TOKENS', done.stderr)
 
+
+    def test_thinking_only_cut_off_still_warns_instead_of_crashing(self):
+        done = self.run_cli('max_tokens', reply_blocks=[{'type': 'thinking', 'thinking': '', 'signature': 's'}])
+        self.assertEqual((done.returncode, done.stdout), (0, '\n'), done.stderr)
+        self.assertIn('output limit', done.stderr)
+        self.assertNotIn('Traceback', done.stderr)
+
+    def test_limit_above_the_non_streaming_ceiling_fails_before_any_request(self):
+        done = self.run_cli('end_turn', SIMULACRUM_SPECIALIST_MAX_TOKENS='21334')
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('SIMULACRUM_SPECIALIST_MAX_TOKENS must be at most 21333', done.stderr)
+        self.assertEqual(done.stdout, '')
+
+
+class TokenLimitBoundsTest(unittest.TestCase):
+    def limit(self, fn, value):
+        from agents import tokenconfig
+        variable = {'specialist_max_tokens': 'SIMULACRUM_SPECIALIST_MAX_TOKENS',
+                    'generalist_max_tokens': 'SIMULACRUM_GENERALIST_MAX_TOKENS',
+                    'classifier_max_tokens': 'SIMULACRUM_CLASSIFIER_MAX_TOKENS'}[fn]
+        with patch.dict(os.environ, {variable: str(value)}, clear=True):
+            return getattr(tokenconfig, fn)()
+
+    def test_anthropic_limits_stop_where_the_sdk_needs_streaming(self):
+        from agents.tokenconfig import CLASSIFIER_MAX, MAX_NON_STREAMING_TOKENS
+        self.assertEqual((MAX_NON_STREAMING_TOKENS, CLASSIFIER_MAX), (21333, 10666))
+        self.assertEqual(self.limit('specialist_max_tokens', 21333), 21333)
+        self.assertEqual(self.limit('classifier_max_tokens', 10666), 10666)
+        with self.assertRaisesRegex(RuntimeError, 'SIMULACRUM_SPECIALIST_MAX_TOKENS must be at most 21333'):
+            self.limit('specialist_max_tokens', 21334)
+        with self.assertRaisesRegex(RuntimeError, 'SIMULACRUM_CLASSIFIER_MAX_TOKENS must be at most 10666'):
+            self.limit('classifier_max_tokens', 10667)
+
+    def test_classifier_retry_at_the_cap_still_fits(self):
+        from agents.anthropic_compat import retry_max_tokens
+        from agents.tokenconfig import CLASSIFIER_MAX, MAX_NON_STREAMING_TOKENS
+        self.assertLessEqual(retry_max_tokens(CLASSIFIER_MAX), MAX_NON_STREAMING_TOKENS)
+
+    def test_generalist_is_not_capped(self):
+        self.assertEqual(self.limit('generalist_max_tokens', 30000), 30000)
+
+    def test_over_limit_rejected_by_dispatcher_before_provider_call(self):
+        with patch.dict(os.environ, {'ANTHROPIC_API_KEY': 'k', 'SIMULACRUM_CLASSIFIER_MAX_TOKENS': '10667'}, clear=True):
+            for name in list(sys.modules):
+                if name.startswith('agents.'):
+                    del sys.modules[name]
+            from agents.dispatcher import Dispatcher
+            with self.assertRaisesRegex(RuntimeError, 'SIMULACRUM_CLASSIFIER_MAX_TOKENS'):
+                Dispatcher()
+
+
+class WebPageTest(unittest.TestCase):
+    PAGE = (ROOT / 'fly_v8' / 'static' / 'index.html').read_text()
+
+    def test_page_reads_the_flag_and_shows_a_note(self):
+        self.assertIn('truncated: Boolean(data.truncated)', self.PAGE)
+        self.assertIn("t.truncated ? '<div class=\"truncated-note\">", self.PAGE)
+
+    def test_note_is_not_sent_back_as_dialog_text(self):
+        # The page resends the whole dialog; only each turn's text goes back.
+        self.assertIn("text: t.text }))", self.PAGE)
+        self.assertNotIn('cut off', self.PAGE.split('dialog: dialog.map')[1].split('}),')[0])
 
 if __name__ == '__main__':
     unittest.main()

@@ -12,6 +12,7 @@
     })();
   </script>
   <style>
+    .truncated-note { font-size: 0.85em; opacity: 0.7; font-style: italic; margin-top: 0.4em; }
     :root[data-theme="dark"] {
       --bg: #1a1a1a;
       --surface: #222;
@@ -231,6 +232,7 @@
         <div class="turn">
           <div class="role ${t.role === 'user' ? 'user' : 'jeremy'}">${t.role === 'user' ? 'YOU' : 'JEREMY'}</div>
           <div class="text">${escapeHtml(t.text)}</div>
+          ${t.truncated ? '<div class="truncated-note">Reply was cut off at the length limit.</div>' : ''}
         </div>
       `).join('');
       chat.scrollTop = chat.scrollHeight;
@@ -274,7 +276,7 @@
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        dialog.push({ role: 'jeremy', text: data.response });
+        dialog.push({ role: 'jeremy', text: data.response, truncated: Boolean(data.truncated) });
         render();
       } catch (err) {
         dialog.push({ role: 'jeremy', text: `<error: ${err.message}>` });
