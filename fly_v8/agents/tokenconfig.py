@@ -2,6 +2,10 @@
 
 import os
 
+SPECIALIST_DEFAULT = 8192
+GENERALIST_DEFAULT = 4096
+CLASSIFIER_DEFAULT = 200
+
 
 def _max_tokens(name: str, default: int) -> int:
     raw = os.environ.get(name, "").strip()
@@ -17,12 +21,12 @@ def _max_tokens(name: str, default: int) -> int:
 
 
 def specialist_max_tokens() -> int:
-    return _max_tokens("SIMULACRUM_SPECIALIST_MAX_TOKENS", 8192)
+    return _max_tokens("SIMULACRUM_SPECIALIST_MAX_TOKENS", SPECIALIST_DEFAULT)
 
 
 def generalist_max_tokens() -> int:
-    return _max_tokens("SIMULACRUM_GENERALIST_MAX_TOKENS", 4096)
+    return _max_tokens("SIMULACRUM_GENERALIST_MAX_TOKENS", GENERALIST_DEFAULT)
 
 
 def classifier_max_tokens() -> int:
-    return _max_tokens("SIMULACRUM_CLASSIFIER_MAX_TOKENS", 200)
+    return _max_tokens("SIMULACRUM_CLASSIFIER_MAX_TOKENS", CLASSIFIER_DEFAULT)

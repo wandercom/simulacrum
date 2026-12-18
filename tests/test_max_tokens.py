@@ -11,7 +11,8 @@ off. Importing app fails the same way. python run.py exits non-zero, names the
 variable on stderr, and makes no provider call. With the variables unset, the
 CLI prints the reply text and exits 0.
 
-The provider stand-in records the JSON body at httpx.Client.send and answers
+The provider stand-in records the JSON body at httpx.Client.send (OpenAI) and
+httpx2.Client.send (Anthropic SDK 2) and answers
 with a fixture reply so the turn can finish. The assertions are the max_tokens
 the product wrote and the reply text the caller receives. CLI tests point
 ANTHROPIC_BASE_URL, and OPENAI_BASE_URL when a call should be observable, at a
@@ -40,6 +41,11 @@ from unittest.mock import patch
 
 import httpx
 from fastapi.testclient import TestClient
+
+try:  # anthropic SDK 1.x+ sends through httpx2; openai and starlette use httpx
+    import httpx2
+except ImportError:
+    httpx2 = None
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'fly_v8'))
@@ -169,11 +175,17 @@ def unload_product():
 @contextmanager
 def captured_provider(route):
     records = []
-    original_send = httpx.Client.send
 
-    def provider(client, request, *args, **kwargs):
-        if request.url.host == 'testserver':
-            return original_send(client, request, *args, **kwargs)
+    def make_provider(http):
+        original_send = http.Client.send
+
+        def provider(client, request, *args, **kwargs):
+            if request.url.host == 'testserver':
+                return original_send(client, request, *args, **kwargs)
+            return http.Response(200, request=request, json=respond(request))
+        return provider
+
+    def respond(request):
         body = json.loads(request.content)
         record = {
             'host': request.url.host,
@@ -183,17 +195,18 @@ def captured_provider(route):
         }
         records.append(record)
         if record['kind'] == 'generalist':
-            payload = openai_completion(body)
-        else:
-            payload = anthropic_message(body, reply_text(body, route))
-        return httpx.Response(200, request=request, json=payload)
+            return openai_completion(body)
+        return anthropic_message(body, reply_text(body, route))
 
-    patcher = patch.object(httpx.Client, 'send', provider)
-    patcher.start()
+    patchers = [patch.object(http.Client, 'send', make_provider(http))
+                for http in (httpx, httpx2) if http is not None]
+    for patcher in patchers:
+        patcher.start()
     try:
         yield records
     finally:
-        patcher.stop()
+        for patcher in patchers:
+            patcher.stop()
 
 
 class RecordingHandler(BaseHTTPRequestHandler):
