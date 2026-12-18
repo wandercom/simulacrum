@@ -8,7 +8,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-import httpx
+import httpx2
 from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,25 +21,21 @@ class ExportTest(unittest.TestCase):
         self.env.start()
         self.requests = []
 
-        original_send = httpx.Client.send
-
         def provider(client, request, *args, **kwargs):
-            if request.url.host == "testserver":
-                return original_send(client, request, *args, **kwargs)
             assert request.url.host == "api.anthropic.com"
             body = json.loads(request.content)
             self.requests.append(body)
             prompt = body['messages'][0]['content']
             text = ('MODE: A\nREASON: Explicit criterion and debate invitation'
                     if prompt.startswith('Determine whether') else 'Which constraint requires a manager?')
-            return httpx.Response(200, request=request, json={
+            return httpx2.Response(200, request=request, json={
                 'id': 'msg_test', 'type': 'message', 'role': 'assistant',
                 'model': body['model'], 'content': [{'type': 'text', 'text': text}],
                 'stop_reason': 'end_turn', 'stop_sequence': None,
                 'usage': {'input_tokens': 10, 'output_tokens': 10},
             })
 
-        self.transport = patch.object(httpx.Client, 'send', provider)
+        self.transport = patch.object(httpx2.Client, 'send', provider)
         self.transport.start()
         sys.modules.pop('app', None)
         self.app = importlib.import_module('app')

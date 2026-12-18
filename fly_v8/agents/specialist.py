@@ -182,7 +182,7 @@ class SpecialistAgent:
         resp = self.client.messages.create(
             model=self.model,
             max_tokens=200,
-            **anthropic_kwargs(self.model, 0.2),
+            **anthropic_kwargs(self.model),
             messages=[{"role": "user", "content": CLASSIFIER_PROMPT.format(setup=setup)}],
         )
         text = first_text(resp)
@@ -193,7 +193,6 @@ class SpecialistAgent:
         return mode, reason
 
     def utterance(self, dialogue: list[tuple[str, str]],
-                  temperature: float = 0.7,
                   spice: str = "tuned") -> dict:
         last_setup = dialogue[-1][1]
         mode, reason = self._classify(last_setup)
@@ -212,7 +211,7 @@ class SpecialistAgent:
         resp = self.client.messages.create(
             model=self.model,
             max_tokens=1500,
-            **anthropic_kwargs(self.model, temperature),
+            **anthropic_kwargs(self.model),
             system=system_blocks,
             messages=[{"role": "user", "content": user_msg}],
         )

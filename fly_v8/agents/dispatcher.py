@@ -66,7 +66,7 @@ class Dispatcher:
         resp = self._classifier.messages.create(
             model=CLASSIFIER_MODEL,
             max_tokens=200,
-            **anthropic_kwargs(CLASSIFIER_MODEL, 0.2),
+            **anthropic_kwargs(CLASSIFIER_MODEL),
             messages=[{"role": "user", "content": PHASE1_PROMPT.format(setup=setup)}],
         )
         text = first_text(resp)
