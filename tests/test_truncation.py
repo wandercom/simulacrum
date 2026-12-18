@@ -486,8 +486,26 @@ class WebPageTest(unittest.TestCase):
 
     def test_page_names_a_refusal_like_the_cli(self):
         self.assertIn("stopReason: data.stop_reason || null", self.PAGE)
-        self.assertIn("if (t.stopReason === 'refusal') return 'Reply was refused partway.';", self.PAGE)
+        self.assertIn("if (t.stopReason === 'refusal') {", self.PAGE)
+        self.assertIn("'Reply was refused partway.'", self.PAGE)
         self.assertIn('${incompleteNote(t)}', self.PAGE)
+
+    def test_note_logic_matches_the_cli(self):
+        # Run the page's incompleteNote() for each combination, so the note is checked, not just its source.
+        import shutil
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('node not installed')
+        body = self.PAGE.split('function incompleteNote(t) {', 1)[1].split('\n    }\n', 1)[0]
+        script = ('function incompleteNote(t) {' + body + '\n}\n' +
+                  'for (const t of [{stopReason: "refusal", truncated: true}, {stopReason: "refusal", truncated: false},'
+                  ' {stopReason: "max_tokens", truncated: true}, {stopReason: "pause_turn", truncated: false}])'
+                  ' console.log(incompleteNote(t));')
+        out = subprocess.run([node, '-e', script], capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual(out, ['Reply was refused partway, and cut off at the length limit.',
+                               'Reply was refused partway.',
+                               'Reply was cut off at the length limit.',
+                               'Reply ended before finishing.'])
 
     def test_note_is_not_sent_back_as_dialog_text(self):
         # The page resends the whole dialog; only each turn's text goes back.

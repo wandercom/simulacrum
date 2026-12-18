@@ -239,8 +239,12 @@
     }
 
     function incompleteNote(t) {
+      // A refusal leads, as in the CLI, even when it was also cut off.
+      if (t.stopReason === 'refusal') {
+        return t.truncated ? 'Reply was refused partway, and cut off at the length limit.'
+                           : 'Reply was refused partway.';
+      }
       if (t.truncated) return 'Reply was cut off at the length limit.';
-      if (t.stopReason === 'refusal') return 'Reply was refused partway.';
       return 'Reply ended before finishing.';
     }
 
