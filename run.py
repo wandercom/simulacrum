@@ -36,9 +36,10 @@ def main():
 def incomplete_warning(out):
     """One stderr line saying why the reply above is incomplete and what to change."""
     stop_reason = out.get('stop_reason')
+    if stop_reason == 'refusal':  # first, even if it was also cut off at the limit
+        cut = ', and cut off at the output limit' if out.get('truncated') else ''
+        return f'sim: reply was refused partway{cut} (stop_reason=refusal); the text above is incomplete.'
     if not out.get('truncated'):
-        if stop_reason == 'refusal':
-            return 'sim: reply was refused partway (stop_reason=refusal); the text above is incomplete.'
         return (f'sim: reply ended before finishing (stop_reason={stop_reason}); '
                 'the text above may be incomplete.')
     if stop_reason == 'model_context_window_exceeded':

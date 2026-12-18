@@ -13,7 +13,6 @@ CLASSIFIER_DEFAULT = 200
 # (max(1024, 2 x limit)) fits too. The generalist is OpenAI and has no such
 # ceiling here.
 MAX_NON_STREAMING_TOKENS = 21333
-CLASSIFIER_MAX = MAX_NON_STREAMING_TOKENS // 2
 
 
 def anthropic_ceiling(model: str | None = None) -> int:

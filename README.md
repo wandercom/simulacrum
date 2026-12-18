@@ -53,14 +53,17 @@ Token limits must be positive integers. Empty or whitespace-only values use the
 defaults. The specialist limit can be at most `21333` and the classifier limit at
 most `10666`, lower for models the Anthropic SDK caps further (Opus 4 and 4.1:
 `8192` and `4096`); the SDK requires streaming above that. A classifier call
-that fails is retried once with the larger of `1024` or twice its limit.
+that fails is retried once with the larger of `1024` or twice its limit, except
+when the dialog filled the context window: that fails at once, since a larger
+output budget frees no context.
 Startup validates all three limits, even when optional recall is disabled.
 
 A reply is complete only when it ends normally. An incomplete reply is
 returned, not dropped, and marked: the CLI prints it on stdout and one warning
 line on stderr (exit status stays 0), and `/chat` returns `"complete": false`.
 When the reply hit its limit, `/chat` also returns `"truncated": true` and the
-warning names the variable to raise; when the dialog filled the context window,
+warning names the variable to raise, or, when the limit was already the model's
+ceiling, says to ask for the rest in a follow-up; when the dialog filled the context window,
 it says to shorten the dialog; a refusal or other early stop is named as such.
 Replies read every text block, so a reply split across blocks is returned whole.
 The warning is the only thing on stderr, prefixed `sim:`. A caller that merges

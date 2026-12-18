@@ -359,7 +359,11 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
         self.assertIsNotNone(self.dispatcher._generalist)
         # Never reach OpenAI from a test: record any routing to the generalist instead.
         self.generalist_calls = []
-        self.dispatcher._generalist.utterance = lambda dialogue: self.generalist_calls.append(dialogue) or 'generalist'
+        # Dispatch calls reply(); stub it (not utterance) so a routing regression is recorded
+        # here instead of reaching OpenAI.
+        self.dispatcher._generalist.reply = lambda dialogue: self.generalist_calls.append(dialogue) or {
+            'text': 'generalist', 'stop_reason': 'stop', 'complete': True, 'truncated': False,
+            'max_tokens': 0, 'max_tokens_ceiling': None}
 
     def tearDown(self):
         self.env.stop()
@@ -368,6 +372,14 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
         client = self._client(replies)
         self.dispatcher._classifier = client
         self.dispatcher._specialist.client = client
+
+    def test_generalist_stub_is_the_path_dispatch_takes(self):
+        # Guards the guard: if dispatch stopped going through reply(), the
+        # "generalist never called" checks below would pass vacuously.
+        self._wire([_reply('PHASE: GENERALIST\nREASON: recall.')])
+        out = self.dispatcher.utterance(self.DIALOG)
+        self.assertEqual((out['agent'], out['text']), ('v7-bare', 'generalist'))
+        self.assertEqual(len(self.generalist_calls), 1)
 
     def test_dispatcher_retries_conflicting_phase_then_routes(self):
         self._wire([_reply('PHASE: GENERALIST\nREASON: x\nPHASE: SPECIALIST'),
@@ -564,7 +576,10 @@ class ConfiguredClassifierLimitTest(MockClientMixin, unittest.TestCase):
         self.env.start()
         from agents.dispatcher import Dispatcher  # limits are read at construction, not import
         self.dispatcher = Dispatcher()
-        self.dispatcher._generalist.utterance = lambda dialogue: 'generalist'
+        self.generalist_calls = []
+        self.dispatcher._generalist.reply = lambda dialogue: self.generalist_calls.append(dialogue) or {
+            'text': 'generalist', 'stop_reason': 'stop', 'complete': True, 'truncated': False,
+            'max_tokens': 0, 'max_tokens_ceiling': None}
 
     def tearDown(self):
         self.env.stop()
@@ -576,6 +591,7 @@ class ConfiguredClassifierLimitTest(MockClientMixin, unittest.TestCase):
         self.dispatcher._specialist.client = client
         self.dispatcher.utterance(self.DIALOG)
         self.assertEqual([b['max_tokens'] for b in self.sent], [700, 1400, 700, REPLY_MAX_TOKENS])
+        self.assertEqual(self.generalist_calls, [])
 
     def test_specialist_retries_mode_at_twice_the_configured_limit(self):
         self.dispatcher._specialist.client = self._client([

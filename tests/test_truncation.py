@@ -192,6 +192,12 @@ class InProcessTest(unittest.TestCase):
         self.assertEqual((out['agent'], out['text'], out['complete'], out['truncated'], out['stop_reason']),
                          ('v7-bare', "I can't help with that.", False, False, 'refusal'))
 
+    def test_openai_refusal_cut_off_at_the_limit_keeps_both_signals(self):
+        os.environ.update(GENERALIST_MODEL='test-generalist', OPENAI_API_KEY='test-openai-key')
+        self.route, self.finish_reason, self.openai_refusal = 'generalist', 'length', "I can't help with th"
+        out = self.dispatcher().utterance([('Interlocutor', 'q')])
+        self.assertEqual((out['stop_reason'], out['complete'], out['truncated']), ('refusal', False, True))
+
     def test_chat_reports_an_incomplete_reply_that_was_not_truncated(self):
         app = importlib.import_module('app')
         client = TestClient(app.app, base_url='https://testserver')
@@ -342,6 +348,21 @@ class CliTest(unittest.TestCase):
         self.assertEqual(done.stdout, '')
 
 
+class WarningTextTest(unittest.TestCase):
+    def warning(self, **out):
+        sys.path.insert(0, str(ROOT))
+        import run
+        return run.incomplete_warning(out)
+
+    def test_refusal_leads_even_when_also_cut_off(self):
+        text = self.warning(stop_reason='refusal', truncated=True, agent='v7-bare', max_tokens=4096)
+        self.assertIn('refused partway, and cut off at the output limit', text)
+        self.assertNotIn('set SIMULACRUM', text)
+
+    def test_refusal_alone(self):
+        text = self.warning(stop_reason='refusal', truncated=False)
+        self.assertIn('refused partway (stop_reason=refusal)', text)
+
 class TokenLimitBoundsTest(unittest.TestCase):
     def limit(self, fn, value):
         from agents import tokenconfig
@@ -352,8 +373,8 @@ class TokenLimitBoundsTest(unittest.TestCase):
             return getattr(tokenconfig, fn)()
 
     def test_anthropic_limits_stop_where_the_sdk_needs_streaming(self):
-        from agents.tokenconfig import CLASSIFIER_MAX, MAX_NON_STREAMING_TOKENS
-        self.assertEqual((MAX_NON_STREAMING_TOKENS, CLASSIFIER_MAX), (21333, 10666))
+        from agents.tokenconfig import MAX_NON_STREAMING_TOKENS
+        self.assertEqual(MAX_NON_STREAMING_TOKENS, 21333)
         self.assertEqual(self.limit('specialist_max_tokens', 21333), 21333)
         self.assertEqual(self.limit('classifier_max_tokens', 10666), 10666)
         with self.assertRaisesRegex(RuntimeError, 'SIMULACRUM_SPECIALIST_MAX_TOKENS must be at most 21333'):
@@ -427,9 +448,19 @@ class TokenLimitBoundsTest(unittest.TestCase):
             sys.modules.update(saved)
 
     def test_classifier_retry_at_the_cap_still_fits(self):
+        # The largest classifier limit each model accepts still retries within that model's ceiling.
         from agents.anthropic_compat import retry_max_tokens
-        from agents.tokenconfig import CLASSIFIER_MAX, MAX_NON_STREAMING_TOKENS
-        self.assertLessEqual(retry_max_tokens(CLASSIFIER_MAX), MAX_NON_STREAMING_TOKENS)
+        from agents import tokenconfig
+        for model in ('claude-sonnet-4-6', 'claude-opus-4-0'):
+            with self.subTest(model=model):
+                top = tokenconfig.anthropic_ceiling(model) // 2
+                with patch.dict(os.environ, {'SIMULACRUM_CLASSIFIER_MAX_TOKENS': str(top)}, clear=True):
+                    limit = tokenconfig.classifier_max_tokens(model)
+                self.assertEqual(limit, top)
+                self.assertLessEqual(retry_max_tokens(limit), tokenconfig.anthropic_ceiling(model))
+                with patch.dict(os.environ, {'SIMULACRUM_CLASSIFIER_MAX_TOKENS': str(top + 1)}, clear=True):
+                    with self.assertRaises(RuntimeError):
+                        tokenconfig.classifier_max_tokens(model)
 
     def test_generalist_is_not_capped(self):
         self.assertEqual(self.limit('generalist_max_tokens', 30000), 30000)

@@ -82,5 +82,7 @@ class GeneralistAgent:
         return {"text": (choice.message.content or refusal or "").strip(),
                 "stop_reason": stop_reason,
                 "complete": stop_reason == "stop",
-                "truncated": stop_reason == "length",
+                # From the original finish reason, so a refusal cut off at the
+                # limit keeps both signals.
+                "truncated": choice.finish_reason == "length",
                 "max_tokens": self._max_tokens, "max_tokens_ceiling": None}
