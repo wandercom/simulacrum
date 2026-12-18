@@ -35,6 +35,11 @@ def _reply(text, stop_reason='end_turn'):
     return {'text_content': content, 'stop_reason': stop_reason}
 
 
+def _blocks(*texts, stop_reason='end_turn'):
+    """A completed reply made of several text blocks."""
+    return {'text_content': [{'type': 'text', 'text': t} for t in texts], 'stop_reason': stop_reason}
+
+
 class MockClientMixin:
     def _client(self, replies):
         """SDK client whose transport returns `replies` in order and records requests."""
@@ -173,6 +178,45 @@ class ClassifierRecoveryTest(MockClientMixin, unittest.TestCase):
                 self.assertEqual(got[0], label)
                 self.assertEqual(len(self.sent), 1)
 
+    def test_conflict_split_across_blocks_is_retried_then_valid_reply_wins(self):
+        for name, tag, label, other in self.CASES:
+            with self.subTest(classifier=name):
+                got = self._classify(name, [
+                    _blocks(f'{tag}: {label}\nREASON: fits.', f'{tag}: {other}'),
+                    _reply(f'{tag}: {other}\nREASON: on reflection.'),
+                ])
+                self.assertEqual(got, (other, 'on reflection.'))
+                self.assertEqual([b['max_tokens'] for b in self.sent],
+                                 [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS])
+
+    def test_conflict_split_across_blocks_twice_raises(self):
+        for name, tag, label, other in self.CASES:
+            with self.subTest(classifier=name):
+                with self.assertRaisesRegex(ClassifierError, f'{name} classifier.*conflicting labels'):
+                    self._classify(name, [
+                        _blocks(f'{tag}: {label}\nREASON: fits.', f'{tag}: {other}'),
+                        _blocks(f'{tag}: {other}\nREASON: x', f'REASON: y', f'{tag}: {label}'),
+                    ])
+                self.assertEqual(len(self.sent), 2)
+
+    def test_split_conflict_then_split_valid_reply_is_accepted(self):
+        # A retry whose blocks agree is one decision, even split across blocks.
+        for name, tag, label, other in self.CASES:
+            with self.subTest(classifier=name):
+                got = self._classify(name, [
+                    _blocks(f'{tag}: {label}', f'{tag}: {other}'),
+                    _blocks(f'{tag}: {other}', f'REASON: on reflection.', f'{tag}: {other}'),
+                ])
+                self.assertEqual(got, (other, 'on reflection.'))
+                self.assertEqual(len(self.sent), 2)
+
+    def test_label_only_in_a_later_block_is_found(self):
+        for name, tag, label, _ in self.CASES:
+            with self.subTest(classifier=name):
+                got = self._classify(name, [_blocks('Considering the setup.', f'{tag}: {label}\nREASON: fits.')])
+                self.assertEqual(got, (label, 'fits.'))
+                self.assertEqual(len(self.sent), 1)
+
 
 @unittest.skipIf(anthropic is None, 'anthropic SDK not installed')
 class EntryPointTest(MockClientMixin, unittest.TestCase):
@@ -251,6 +295,42 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
         with self.assertRaisesRegex(ClassifierError, 'mode classifier.*conflicting labels'):
             self.dispatcher._specialist.utterance(self.DIALOG)
         self.assertEqual(len(self.sent), 2)  # no reply request after the classifier failed
+
+    def test_dispatcher_retries_phase_conflict_split_across_blocks(self):
+        self._wire([_blocks('PHASE: GENERALIST\nREASON: recall.', 'PHASE: SPECIALIST'),
+                    _reply('PHASE: SPECIALIST\nREASON: asks for judgment.'),
+                    _reply('MODE: DEFAULT\nREASON: no criterion.'),
+                    _reply('Over what period?')])
+        out = self.dispatcher.utterance(self.DIALOG)
+        self.assertEqual((out['phase'], out['mode'], out['text']), ('SPECIALIST', 'DEFAULT', 'Over what period?'))
+        self.assertEqual([b['max_tokens'] for b in self.sent],
+                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, CLASSIFIER_MAX_TOKENS, 1500])
+        self.assertEqual(self.generalist_calls, [])
+
+    def test_dispatcher_raises_when_split_phase_conflict_persists(self):
+        self._wire([_blocks('PHASE: GENERALIST\nREASON: recall.', 'PHASE: SPECIALIST'),
+                    _blocks('PHASE: SPECIALIST', 'PHASE: GENERALIST')])
+        with self.assertRaisesRegex(ClassifierError, 'phase classifier.*conflicting labels'):
+            self.dispatcher.utterance(self.DIALOG)
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(self.generalist_calls, [])
+
+    def test_specialist_retries_mode_conflict_split_across_blocks(self):
+        self._wire([_blocks('MODE: A\nREASON: criterion.', 'MODE: DEFAULT'),
+                    _reply('MODE: A\nREASON: criterion plus invitation.'),
+                    _reply('Merged code nobody can use is not done.')])
+        out = self.dispatcher._specialist.utterance(self.DIALOG)
+        self.assertEqual((out['mode'], out['mode_reason'], out['text']),
+                         ('A', 'criterion plus invitation.', 'Merged code nobody can use is not done.'))
+        self.assertEqual([b['max_tokens'] for b in self.sent],
+                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, 1500])
+
+    def test_specialist_raises_when_split_mode_conflict_persists(self):
+        self._wire([_blocks('MODE: A\nREASON: criterion.', 'MODE: DEFAULT'),
+                    _blocks('MODE: DEFAULT', 'MODE: A')])
+        with self.assertRaisesRegex(ClassifierError, 'mode classifier.*conflicting labels'):
+            self.dispatcher._specialist.utterance(self.DIALOG)
+        self.assertEqual(len(self.sent), 2)  # no reply request
 
 
 if __name__ == '__main__':
