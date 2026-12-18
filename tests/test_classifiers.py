@@ -210,6 +210,75 @@ class ClassifierRecoveryTest(MockClientMixin, unittest.TestCase):
                 self.assertEqual(got, (other, 'on reflection.'))
                 self.assertEqual(len(self.sent), 2)
 
+    # --- what counts as a decision, and what counts as a normal finish ---
+
+    def _retry_then_valid(self, name, tag, bad, other):
+        got = self._classify(name, [bad, _reply(f'{tag}: {other}\nREASON: on reflection.')])
+        self.assertEqual(got, (other, 'on reflection.'))
+        self.assertEqual([b['max_tokens'] for b in self.sent],
+                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS])
+
+    def test_echoed_format_line_is_retried_then_raises(self):
+        for name, tag, label, other in self.CASES:
+            with self.subTest(classifier=name):
+                bad = _reply(f'{tag}: {label} | {other}\nREASON: unsure.')
+                self._retry_then_valid(name, tag, bad, other)
+                with self.assertRaisesRegex(ClassifierError, f'{name} classifier.*malformed {tag} line'):
+                    self._classify(name, [bad, _reply(f'{tag}: {other} or {label}\nREASON: x')])
+
+    def test_negated_mention_without_a_decision_line_is_retried_then_raises(self):
+        for name, tag, label, other in self.CASES:
+            with self.subTest(classifier=name):
+                bad = _reply(f'This does not match {tag}: {label}, since nothing invites debate.')
+                self._retry_then_valid(name, tag, bad, other)
+                with self.assertRaisesRegex(ClassifierError, f'{name} classifier.*no {tag} line'):
+                    self._classify(name, [bad, bad])
+
+    def test_label_mid_line_is_not_a_decision(self):
+        for name, tag, label, other in self.CASES:
+            with self.subTest(classifier=name):
+                bad = _reply(f'REASON: close call. {tag}: {label}')
+                self._retry_then_valid(name, tag, bad, other)
+                with self.assertRaisesRegex(ClassifierError, f'no {tag} line'):
+                    self._classify(name, [bad, bad])
+
+    def test_tag_inside_another_word_is_not_a_decision(self):
+        for name, tag, label, other in self.CASES:
+            with self.subTest(classifier=name):
+                bad = _reply(f'SUB{tag}: {label}\nREASON: x')
+                self._retry_then_valid(name, tag, bad, other)
+                with self.assertRaises(ClassifierError):
+                    self._classify(name, [bad, bad])
+
+    def test_mention_of_the_same_label_is_fine(self):
+        for name, tag, label, _ in self.CASES:
+            with self.subTest(classifier=name):
+                got = self._classify(name, [_reply(f'{tag}: {label}\nREASON: clearly {tag}: {label}.')])
+                self.assertEqual(got[0], label)
+                self.assertEqual(len(self.sent), 1)
+
+    def test_whitespace_around_a_decision_line_is_fine(self):
+        for name, tag, label, _ in self.CASES:
+            with self.subTest(classifier=name):
+                got = self._classify(name, [_reply(f'  {tag}:   {label}  \nREASON: fits.')])
+                self.assertEqual(got, (label, 'fits.'))
+
+    def test_only_a_normal_finish_counts(self):
+        # A valid label is never used unless stop_reason is end_turn.
+        expected = {'refusal': 'refused',
+                    'model_context_window_exceeded': 'truncated: context window exceeded',
+                    'max_tokens': 'truncated at max_tokens',
+                    'pause_turn': "unexpected stop_reason 'pause_turn'",
+                    'stop_sequence': "unexpected stop_reason 'stop_sequence'",
+                    None: 'unexpected stop_reason None'}
+        for stop, message in expected.items():
+            for name, tag, label, other in self.CASES:
+                with self.subTest(classifier=name, stop_reason=stop):
+                    bad = _reply(f'{tag}: {label}\nREASON: x', stop_reason=stop)
+                    self._retry_then_valid(name, tag, bad, other)
+                    with self.assertRaisesRegex(ClassifierError, f'{name} classifier.*{message}'):
+                        self._classify(name, [bad, bad])
+
     def test_label_only_in_a_later_block_is_found(self):
         for name, tag, label, _ in self.CASES:
             with self.subTest(classifier=name):
@@ -332,6 +401,93 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
             self.dispatcher._specialist.utterance(self.DIALOG)
         self.assertEqual(len(self.sent), 2)  # no reply request
 
+
+    def test_dispatcher_retries_echoed_phase_line_then_routes(self):
+        self._wire([_reply('PHASE: GENERALIST | SPECIALIST\nREASON: unsure.'),
+                    _reply('PHASE: SPECIALIST\nREASON: asks for judgment.'),
+                    _reply('MODE: DEFAULT\nREASON: no criterion.'),
+                    _reply('Over what period?')])
+        out = self.dispatcher.utterance(self.DIALOG)
+        self.assertEqual((out['phase'], out['mode'], out['text']), ('SPECIALIST', 'DEFAULT', 'Over what period?'))
+        self.assertEqual([b['max_tokens'] for b in self.sent],
+                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, CLASSIFIER_MAX_TOKENS, 1500])
+        self.assertEqual(self.generalist_calls, [])
+
+    def test_dispatcher_raises_on_repeated_refusal(self):
+        self._wire([_reply('PHASE: GENERALIST\nREASON: x', stop_reason='refusal'),
+                    _reply('PHASE: GENERALIST\nREASON: x', stop_reason='refusal')])
+        with self.assertRaisesRegex(ClassifierError, 'phase classifier.*refused'):
+            self.dispatcher.utterance(self.DIALOG)
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(self.generalist_calls, [])
+
+    def test_specialist_retries_echoed_mode_line_then_replies(self):
+        self._wire([_reply('MODE: A | DEFAULT\nREASON: unsure.'),
+                    _reply('MODE: A\nREASON: criterion plus invitation.'),
+                    _reply('Merged code nobody can use is not done.')])
+        out = self.dispatcher._specialist.utterance(self.DIALOG)
+        self.assertEqual((out['mode'], out['text']), ('A', 'Merged code nobody can use is not done.'))
+        self.assertIn('MODE OVERRIDE', self.sent[-1]['system'][-1]['text'])
+
+    def test_specialist_raises_when_only_a_negated_mention_is_given(self):
+        bad = _reply('This does not match MODE: A, since nothing invites debate.')
+        self._wire([bad, bad])
+        with self.assertRaisesRegex(ClassifierError, 'mode classifier.*no MODE line'):
+            self.dispatcher._specialist.utterance(self.DIALOG)
+        self.assertEqual(len(self.sent), 2)  # no reply request
+
+    # --- completion: only an end_turn result routes (refusal, context window) ---
+
+    def test_dispatcher_context_window_exceeded_then_completed_routes(self):
+        self._wire([_reply('PHASE: GENERALIST\nREASON: rec', stop_reason='model_context_window_exceeded'),
+                    _reply('PHASE: SPECIALIST\nREASON: asks for judgment.'),
+                    _reply('MODE: DEFAULT\nREASON: no criterion.'),
+                    _reply('Over what period?')])
+        out = self.dispatcher.utterance(self.DIALOG)
+        self.assertEqual((out['phase'], out['phase_reason']), ('SPECIALIST', 'asks for judgment.'))
+        self.assertEqual(out['text'], 'Over what period?')
+        self.assertEqual(self.generalist_calls, [])  # the truncated GENERALIST label never routed
+
+    def test_dispatcher_raises_when_context_window_is_exceeded_twice(self):
+        bad = _reply('PHASE: GENERALIST\nREASON: rec', stop_reason='model_context_window_exceeded')
+        self._wire([bad, bad])
+        with self.assertRaisesRegex(ClassifierError, 'phase classifier.*context window exceeded'):
+            self.dispatcher.utterance(self.DIALOG)
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(self.generalist_calls, [])
+
+    def test_dispatcher_refused_label_is_not_a_classification(self):
+        self._wire([_reply('PHASE: GENERALIST\nREASON: x', stop_reason='refusal'),
+                    _reply('PHASE: SPECIALIST\nREASON: asks for judgment.'),
+                    _reply('MODE: DEFAULT\nREASON: no criterion.'),
+                    _reply('Over what period?')])
+        out = self.dispatcher.utterance(self.DIALOG)
+        self.assertEqual(out['phase'], 'SPECIALIST')
+        self.assertEqual(self.generalist_calls, [])  # the refused GENERALIST label never routed
+
+    def test_specialist_refused_label_is_not_a_classification(self):
+        self._wire([_reply('MODE: A\nREASON: x', stop_reason='refusal'),
+                    _reply('MODE: DEFAULT\nREASON: no invitation.'),
+                    _reply('Over what period?')])
+        out = self.dispatcher._specialist.utterance(self.DIALOG)
+        self.assertEqual((out['mode'], out['text']), ('DEFAULT', 'Over what period?'))
+        self.assertNotIn('MODE OVERRIDE', self.sent[-1]['system'][-1]['text'])  # refused Mode A never applied
+
+    def test_specialist_raises_on_refusal_twice_without_replying(self):
+        bad = _reply('MODE: A\nREASON: x', stop_reason='refusal')
+        self._wire([bad, bad])
+        with self.assertRaisesRegex(ClassifierError, 'mode classifier.*refused'):
+            self.dispatcher._specialist.utterance(self.DIALOG)
+        self.assertEqual(len(self.sent), 2)  # no reply request
+
+    def test_specialist_context_window_exceeded_then_completed_replies(self):
+        self._wire([_reply('MODE: A\nREASON: crit', stop_reason='model_context_window_exceeded'),
+                    _reply('MODE: DEFAULT\nREASON: no invitation.'),
+                    _reply('Over what period?')])
+        out = self.dispatcher._specialist.utterance(self.DIALOG)
+        self.assertEqual(out['mode'], 'DEFAULT')
+        self.assertEqual([b['max_tokens'] for b in self.sent],
+                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, 1500])
 
 if __name__ == '__main__':
     unittest.main()

@@ -66,7 +66,8 @@ class Dispatcher:
             self._classifier,
             model=CLASSIFIER_MODEL,
             prompt=PHASE1_PROMPT.format(setup=setup),
-            label_pattern=r"PHASE:\s*(GENERALIST|SPECIALIST)\b",
+            tag="PHASE",
+            labels=("GENERALIST", "SPECIALIST"),
             name="phase",
         )
 

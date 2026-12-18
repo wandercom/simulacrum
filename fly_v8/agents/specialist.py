@@ -182,7 +182,8 @@ class SpecialistAgent:
             self.client,
             model=self.model,
             prompt=CLASSIFIER_PROMPT.format(setup=setup),
-            label_pattern=r"MODE:\s*(A|DEFAULT)\b",
+            tag="MODE",
+            labels=("A", "DEFAULT"),
             name="mode",
         )
 
