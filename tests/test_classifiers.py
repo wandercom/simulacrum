@@ -25,6 +25,7 @@ except ImportError:  # pragma: no cover - SDK not installed in this env
     anthropic = None
 
 if anthropic is not None:
+    from agents.tokenconfig import SPECIALIST_DEFAULT as REPLY_MAX_TOKENS  # noqa: E402
     from agents.anthropic_compat import (  # noqa: E402
         CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, ClassifierError,
     )
@@ -358,7 +359,11 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
         self.assertIsNotNone(self.dispatcher._generalist)
         # Never reach OpenAI from a test: record any routing to the generalist instead.
         self.generalist_calls = []
-        self.dispatcher._generalist.utterance = lambda dialogue: self.generalist_calls.append(dialogue) or 'generalist'
+        # Dispatch calls reply(); stub it (not utterance) so a routing regression is recorded
+        # here instead of reaching OpenAI.
+        self.dispatcher._generalist.reply = lambda dialogue: self.generalist_calls.append(dialogue) or {
+            'text': 'generalist', 'stop_reason': 'stop', 'complete': True, 'truncated': False,
+            'max_tokens': 0, 'max_tokens_ceiling': None}
 
     def tearDown(self):
         self.env.stop()
@@ -367,6 +372,14 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
         client = self._client(replies)
         self.dispatcher._classifier = client
         self.dispatcher._specialist.client = client
+
+    def test_generalist_stub_is_the_path_dispatch_takes(self):
+        # Guards the guard: if dispatch stopped going through reply(), the
+        # "generalist never called" checks below would pass vacuously.
+        self._wire([_reply('PHASE: GENERALIST\nREASON: recall.')])
+        out = self.dispatcher.utterance(self.DIALOG)
+        self.assertEqual((out['agent'], out['text']), ('v7-bare', 'generalist'))
+        self.assertEqual(len(self.generalist_calls), 1)
 
     def test_dispatcher_retries_conflicting_phase_then_routes(self):
         self._wire([_reply('PHASE: GENERALIST\nREASON: x\nPHASE: SPECIALIST'),
@@ -377,7 +390,7 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
         self.assertEqual((out['phase'], out['phase_reason']), ('SPECIALIST', 'asks for judgment.'))
         self.assertEqual((out['agent'], out['mode'], out['text']), ('v9.1', 'DEFAULT', 'Over what period?'))
         self.assertEqual([b['max_tokens'] for b in self.sent],
-                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, CLASSIFIER_MAX_TOKENS, 1500])
+                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, CLASSIFIER_MAX_TOKENS, REPLY_MAX_TOKENS])
         self.assertEqual(self.generalist_calls, [])
 
     def test_dispatcher_raises_when_phase_stays_ambiguous(self):
@@ -397,7 +410,7 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
         self.assertEqual((out['phase'], out['mode']), ('SPECIALIST', 'A'))
         self.assertEqual(out['text'], 'Merged code nobody can use is not done.')
         self.assertEqual([b['max_tokens'] for b in self.sent],
-                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, 1500])
+                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, REPLY_MAX_TOKENS])
         self.assertIn('MODE OVERRIDE', self.sent[-1]['system'][-1]['text'])
         self.assertEqual(self.generalist_calls, [])
 
@@ -409,7 +422,7 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
         self.assertEqual((out['mode'], out['mode_reason']), ('A', 'criterion plus invitation.'))
         self.assertEqual(out['text'], 'Merged code nobody can use is not done.')
         self.assertEqual([b['max_tokens'] for b in self.sent],
-                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, 1500])
+                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, REPLY_MAX_TOKENS])
         self.assertIn('MODE OVERRIDE', self.sent[-1]['system'][-1]['text'])
 
     def test_specialist_raises_when_mode_stays_ambiguous(self):
@@ -426,7 +439,7 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
         out = self.dispatcher.utterance(self.DIALOG)
         self.assertEqual((out['phase'], out['mode'], out['text']), ('SPECIALIST', 'DEFAULT', 'Over what period?'))
         self.assertEqual([b['max_tokens'] for b in self.sent],
-                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, CLASSIFIER_MAX_TOKENS, 1500])
+                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, CLASSIFIER_MAX_TOKENS, REPLY_MAX_TOKENS])
         self.assertEqual(self.generalist_calls, [])
 
     def test_dispatcher_raises_when_split_phase_conflict_persists(self):
@@ -445,7 +458,7 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
         self.assertEqual((out['mode'], out['mode_reason'], out['text']),
                          ('A', 'criterion plus invitation.', 'Merged code nobody can use is not done.'))
         self.assertEqual([b['max_tokens'] for b in self.sent],
-                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, 1500])
+                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, REPLY_MAX_TOKENS])
 
     def test_specialist_raises_when_split_mode_conflict_persists(self):
         self._wire([_blocks('MODE: A\nREASON: criterion.', 'MODE: DEFAULT'),
@@ -463,7 +476,7 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
         out = self.dispatcher.utterance(self.DIALOG)
         self.assertEqual((out['phase'], out['mode'], out['text']), ('SPECIALIST', 'DEFAULT', 'Over what period?'))
         self.assertEqual([b['max_tokens'] for b in self.sent],
-                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, CLASSIFIER_MAX_TOKENS, 1500])
+                         [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, CLASSIFIER_MAX_TOKENS, REPLY_MAX_TOKENS])
         self.assertEqual(self.generalist_calls, [])
 
     def test_dispatcher_raises_on_repeated_refusal(self):
@@ -536,7 +549,7 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
                     _reply('Over what period?')])
         out = self.dispatcher._specialist.utterance(self.DIALOG)
         self.assertEqual((out['mode'], out['text']), ('DEFAULT', 'Over what period?'))
-        self.assertEqual([b['max_tokens'] for b in self.sent], [CLASSIFIER_MAX_TOKENS, 1500])
+        self.assertEqual([b['max_tokens'] for b in self.sent], [CLASSIFIER_MAX_TOKENS, REPLY_MAX_TOKENS])
         self.assertNotIn('MODE OVERRIDE', self.sent[-1]['system'][-1]['text'])
 
     def test_dispatcher_routes_crlf_phase_reply(self):
@@ -548,6 +561,43 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
                          ('SPECIALIST', 'asks for judgment.', 'DEFAULT'))
         self.assertEqual(len(self.sent), 3)
         self.assertEqual(self.generalist_calls, [])
+
+
+@unittest.skipIf(anthropic is None, 'anthropic SDK not installed')
+class ConfiguredClassifierLimitTest(MockClientMixin, unittest.TestCase):
+    """A raised SIMULACRUM_CLASSIFIER_MAX_TOKENS reaches both requests of the retry."""
+
+    DIALOG = [('Interlocutor', 'I define done as merged to main. Prove me wrong.')]
+
+    def setUp(self):
+        self.env = patch.dict(os.environ, {'ANTHROPIC_API_KEY': 'test-key', 'GENERALIST_MODEL': 'g',
+                                           'OPENAI_API_KEY': 'o', 'SIMULACRUM_CLASSIFIER_MAX_TOKENS': '700'},
+                              clear=True)
+        self.env.start()
+        from agents.dispatcher import Dispatcher  # limits are read at construction, not import
+        self.dispatcher = Dispatcher()
+        self.generalist_calls = []
+        self.dispatcher._generalist.reply = lambda dialogue: self.generalist_calls.append(dialogue) or {
+            'text': 'generalist', 'stop_reason': 'stop', 'complete': True, 'truncated': False,
+            'max_tokens': 0, 'max_tokens_ceiling': None}
+
+    def tearDown(self):
+        self.env.stop()
+
+    def test_dispatcher_retries_phase_at_twice_the_configured_limit(self):
+        client = self._client([_reply('no decision here'), _reply('PHASE: SPECIALIST\nREASON: x'),
+                               _reply('MODE: DEFAULT\nREASON: x'), _reply('Over what period?')])
+        self.dispatcher._classifier = client
+        self.dispatcher._specialist.client = client
+        self.dispatcher.utterance(self.DIALOG)
+        self.assertEqual([b['max_tokens'] for b in self.sent], [700, 1400, 700, REPLY_MAX_TOKENS])
+        self.assertEqual(self.generalist_calls, [])
+
+    def test_specialist_retries_mode_at_twice_the_configured_limit(self):
+        self.dispatcher._specialist.client = self._client([
+            _reply('MODE: A | DEFAULT'), _reply('MODE: A\nREASON: x'), _reply('Merged is not done.')])
+        self.dispatcher._specialist.utterance(self.DIALOG)
+        self.assertEqual([b['max_tokens'] for b in self.sent], [700, 1400, REPLY_MAX_TOKENS])
 
 if __name__ == '__main__':
     unittest.main()

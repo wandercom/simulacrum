@@ -12,6 +12,7 @@
     })();
   </script>
   <style>
+    .truncated-note { font-size: 0.85em; opacity: 0.7; font-style: italic; margin-top: 0.4em; }
     :root[data-theme="dark"] {
       --bg: #1a1a1a;
       --surface: #222;
@@ -231,9 +232,20 @@
         <div class="turn">
           <div class="role ${t.role === 'user' ? 'user' : 'jeremy'}">${t.role === 'user' ? 'YOU' : 'JEREMY'}</div>
           <div class="text">${escapeHtml(t.text)}</div>
+          ${t.incomplete ? `<div class="truncated-note">${incompleteNote(t)}</div>` : ''}
         </div>
       `).join('');
       chat.scrollTop = chat.scrollHeight;
+    }
+
+    function incompleteNote(t) {
+      // A refusal leads, as in the CLI, even when it was also cut off.
+      if (t.stopReason === 'refusal') {
+        return t.truncated ? 'Reply was refused partway, and cut off at the length limit.'
+                           : 'Reply was refused partway.';
+      }
+      if (t.truncated) return 'Reply was cut off at the length limit.';
+      return 'Reply ended before finishing.';
     }
 
     function escapeHtml(s) {
@@ -274,7 +286,9 @@
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        dialog.push({ role: 'jeremy', text: data.response });
+        dialog.push({ role: 'jeremy', text: data.response,
+                      incomplete: data.complete === false, truncated: Boolean(data.truncated),
+                      stopReason: data.stop_reason || null });
         render();
       } catch (err) {
         dialog.push({ role: 'jeremy', text: `<error: ${err.message}>` });

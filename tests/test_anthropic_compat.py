@@ -14,9 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'fly_v8'))
 
-from agents.anthropic_compat import (  # noqa: E402
-    TruncatedResponseError, anthropic_kwargs, first_text,
-)
+from agents.anthropic_compat import anthropic_kwargs, reply_text  # noqa: E402
 
 try:
     import anthropic
@@ -54,27 +52,28 @@ class AnthropicKwargsTest(unittest.TestCase):
                              {'thinking': {'type': 'adaptive'}, 'output_config': {'effort': 'low'}}, model)
 
 
-class FirstTextTest(unittest.TestCase):
+class ReplyTextTest(unittest.TestCase):
     def test_skips_leading_thinking_block(self):
         resp = _resp([{'type': 'thinking', 'thinking': ''},
                       {'type': 'text', 'text': ' hi '}])
-        self.assertEqual(first_text(resp), 'hi')
+        self.assertEqual(reply_text(resp), 'hi')
 
-    def test_raises_when_truncated_before_text(self):
+    def test_concatenates_blocks_as_written(self):
+        # Blocks are contiguous pieces of one reply: no separator inserted, nothing inside stripped.
+        resp = _resp([{'type': 'text', 'text': 'The ver'}, {'type': 'text', 'text': 'dict: no.\n'},
+                      {'type': 'thinking', 'thinking': ''},
+                      {'type': 'text', 'text': '    indented_code()\n'}])
+        self.assertEqual(reply_text(resp), 'The verdict: no.\n    indented_code()')
+
+    def test_only_outer_whitespace_is_trimmed(self):
+        self.assertEqual(reply_text(_resp([{'type': 'text', 'text': '\n  a\n\n  b  \n'}])), 'a\n\n  b')
+
+    def test_empty_when_thinking_used_the_whole_budget(self):
         resp = _resp([{'type': 'thinking', 'thinking': ''}], stop_reason='max_tokens')
-        with self.assertRaises(TruncatedResponseError):
-            first_text(resp)
+        self.assertEqual(reply_text(resp), '')
 
-    def test_empty_string_when_no_text_and_not_truncated(self):
-        self.assertEqual(first_text(_resp([], stop_reason='end_turn')), '')
-
-    def test_blank_text_block_returns_empty_when_not_truncated(self):
-        self.assertEqual(first_text(_resp([{'type': 'text', 'text': '   '}])), '')
-
-    def test_blank_text_block_raises_when_truncated(self):
-        resp = _resp([{'type': 'text', 'text': '   '}], stop_reason='max_tokens')
-        with self.assertRaises(TruncatedResponseError):
-            first_text(resp)
+    def test_empty_when_no_blocks(self):
+        self.assertEqual(reply_text(_resp([])), '')
 
 
 @unittest.skipIf(anthropic is None, 'anthropic SDK not installed')
@@ -101,7 +100,7 @@ class SdkRequestTest(unittest.TestCase):
             messages=[{'role': 'user', 'content': 'hi'}],
             **anthropic_kwargs(model),
         )
-        self.assertEqual(first_text(resp), 'ok')
+        self.assertEqual(reply_text(resp), 'ok')
         return sent
 
     def test_every_model_is_accepted_and_serialized(self):

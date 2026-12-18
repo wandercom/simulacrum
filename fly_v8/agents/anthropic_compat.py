@@ -1,14 +1,16 @@
 """Shared Anthropic request options and text extraction.
 
-Responses may lead with a thinking content block, so callers scan for the
-first non-blank text-type block rather than assume `resp.content[0]`. If
-thinking uses up `max_tokens` before any text, `first_text` raises instead of
-returning "" so callers don't silently fall back.
+Responses may lead with a thinking content block and may split their text
+across several text blocks, so nothing assumes `resp.content[0]`. Replies use
+`reply_text`, which concatenates the blocks exactly as written. Classifiers use
+`all_text`, which reads every block line by line.
 """
 
 from __future__ import annotations
 
 import re
+
+from .tokenconfig import CLASSIFIER_DEFAULT
 
 _CLAUDE_5_FAMILY = re.compile(r"^claude-(fable|opus|sonnet|haiku)-5($|-)")
 
@@ -20,20 +22,29 @@ def anthropic_kwargs(model: str) -> dict:
     return {}
 
 
-class TruncatedResponseError(RuntimeError):
-    """The model hit max_tokens before writing any text."""
+# A reply is complete only when it ends normally. Any other stop (a limit, a
+# refusal, a pause, or none) means the text is incomplete. Truncated is the
+# subset where a limit cut it off.
+REPLY_COMPLETE_STOP_REASON = "end_turn"
+REPLY_TRUNCATED_STOP_REASONS = frozenset({"max_tokens", "model_context_window_exceeded"})
 
 
 class ClassifierError(RuntimeError):
     """A classifier gave no usable label, even after its bounded retry."""
 
 
-CLASSIFIER_MAX_TOKENS = 200
+CLASSIFIER_MAX_TOKENS = CLASSIFIER_DEFAULT  # one source: tokenconfig
 CLASSIFIER_RETRY_MAX_TOKENS = 1024
 
 
+def retry_max_tokens(first: int) -> int:
+    """Budget for the single classifier retry: at least 1024, and never below
+    twice the first attempt, so a raised first budget still retries larger."""
+    return max(CLASSIFIER_RETRY_MAX_TOKENS, 2 * first)
+
+
 def classify(client, *, model: str, prompt: str, tag: str, labels: tuple[str, ...],
-             name: str) -> tuple[str, str]:
+             name: str, max_tokens: int = CLASSIFIER_MAX_TOKENS) -> tuple[str, str]:
     """Run a one-shot classifier whose documented output is a `<TAG>: <label>`
     line and a `REASON: <one sentence>` line.
 
@@ -56,7 +67,9 @@ def classify(client, *, model: str, prompt: str, tag: str, labels: tuple[str, ..
 
     A malformed decision line, such as an echoed format line
     (`MODE: A | DEFAULT`), conflicting decision lines, no decision line, or
-    any other finish is retried once with a larger budget; if that also
+    any other finish is retried once with a larger budget (`max_tokens` for
+    the first attempt, `retry_max_tokens(max_tokens)` for the retry; 200 and
+    1024 by default); if that also
     fails, ClassifierError is raised. `model_context_window_exceeded` raises
     at once: the same prompt with a larger output budget frees no context, so
     a retry would only re-send a prompt that already fills the window. In
@@ -68,7 +81,7 @@ def classify(client, *, model: str, prompt: str, tag: str, labels: tuple[str, ..
     tag_line = re.compile(rf"^[ \t]*{re.escape(tag)}[ \t]*:(.*)$", re.MULTILINE)
     exact = re.compile(rf"[ \t]*({'|'.join(map(re.escape, labels))})[ \t]*")
     attempts = []
-    for budget in (CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS):
+    for budget in (max_tokens, retry_max_tokens(max_tokens)):
         resp = client.messages.create(
             model=model,
             max_tokens=budget,
@@ -119,19 +132,13 @@ def all_text(resp) -> str:
     )
 
 
-def first_text(resp) -> str:
-    """First non-blank text-type content block's text, stripped.
+def reply_text(resp) -> str:
+    """A reply's text: every text block concatenated as written, outer whitespace trimmed.
 
-    Empty string if the model wrote no text. Raises TruncatedResponseError if
-    it stopped at max_tokens without any non-blank text (thinking used the
-    budget).
+    Text blocks are contiguous pieces of one reply, so nothing is inserted
+    between them and nothing inside them is stripped (a block can end mid-word or
+    mid-code-line). Thinking and other non-text blocks are left out. Empty if
+    thinking used the whole budget.
     """
-    for block in resp.content:
-        if getattr(block, "type", "") == "text" and block.text.strip():
-            return block.text.strip()
-    if getattr(resp, "stop_reason", None) == "max_tokens":
-        raise TruncatedResponseError(
-            "model hit max_tokens before writing any text; raise max_tokens "
-            "or use a model whose thinking can be turned off"
-        )
-    return ""
+    return "".join(block.text for block in resp.content
+                   if getattr(block, "type", "") == "text").strip()

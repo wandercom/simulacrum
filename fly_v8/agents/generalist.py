@@ -13,6 +13,8 @@ import os
 
 import openai
 
+from .tokenconfig import generalist_max_tokens
+
 
 DEFAULT_MODEL = os.environ.get("GENERALIST_MODEL", "").strip()
 
@@ -44,7 +46,8 @@ The dialog you receive may contain prior turns from you. Treat those as context,
 
 
 class GeneralistAgent:
-    def __init__(self, model: str = DEFAULT_MODEL):
+    def __init__(self, model: str = DEFAULT_MODEL, *, max_tokens: int | None = None):
+        self._max_tokens = generalist_max_tokens() if max_tokens is None else max_tokens
         if not model:
             raise RuntimeError("GENERALIST_MODEL required for optional recall")
         api_key = os.environ.get("OPENAI_API_KEY")
@@ -55,6 +58,13 @@ class GeneralistAgent:
 
     def utterance(self, dialogue: list[tuple[str, str]],
                   temperature: float = 0.7) -> str:
+        return self.reply(dialogue, temperature)["text"]
+
+    def reply(self, dialogue: list[tuple[str, str]],
+              temperature: float = 0.7) -> dict:
+        """The reply text, whether it finished normally ("stop" with no refusal),
+        and whether it was cut off at the output limit ("length"). A refusal can
+        arrive with finish_reason "stop"; it is reported as stop_reason "refusal"."""
         dialog_str = "\n\n".join(f"[{r}]: {t}" for r, t in dialogue)
         user_msg = f"{dialog_str}\n\n[Jeremy McEntire]: "
         resp = self.client.chat.completions.create(
@@ -64,6 +74,15 @@ class GeneralistAgent:
                 {"role": "user", "content": user_msg},
             ],
             temperature=temperature,
-            max_tokens=900,
+            max_tokens=self._max_tokens,
         )
-        return resp.choices[0].message.content.strip()
+        choice = resp.choices[0]
+        refusal = getattr(choice.message, "refusal", None)
+        stop_reason = "refusal" if refusal else choice.finish_reason
+        return {"text": (choice.message.content or refusal or "").strip(),
+                "stop_reason": stop_reason,
+                "complete": stop_reason == "stop",
+                # From the original finish reason, so a refusal cut off at the
+                # limit keeps both signals.
+                "truncated": choice.finish_reason == "length",
+                "max_tokens": self._max_tokens, "max_tokens_ceiling": None}
