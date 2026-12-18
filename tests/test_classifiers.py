@@ -161,15 +161,51 @@ class ClassifierRecoveryTest(MockClientMixin, unittest.TestCase):
                 with self.assertRaisesRegex(ClassifierError, f'{name} classifier.*conflicting labels'):
                     self._classify(name, [
                         _reply(f'{tag}: {label}\nREASON: x\n{tag}: {other}'),
-                        _reply(f'{tag}: {other}\nREASON: no, {tag}: {label}'),
+                        _reply(f'{tag}: {other}\nREASON: x\n{tag}: {label}'),
                     ])
                 self.assertEqual(len(self.sent), 2)
 
-    def test_conflicting_label_inside_reason_counts(self):
-        # A second label anywhere in the reply is a second decision, not prose to ignore.
-        with self.assertRaisesRegex(ClassifierError, 'conflicting labels'):
-            self._classify('mode', [_reply('MODE: DEFAULT\nREASON: close to MODE: A but no invitation'),
-                                    _reply('MODE: DEFAULT\nREASON: close to MODE: A but no invitation')])
+    def test_label_mentioned_in_reason_is_not_a_conflict(self):
+        # Only decision lines decide. A REASON that names the rejected label explains the decision.
+        for name, tag, label, other in self.CASES:
+            with self.subTest(classifier=name):
+                got = self._classify(name, [_reply(f'{tag}: {label}\nREASON: close to {tag}: {other}, but no.')])
+                self.assertEqual(got, (label, f'close to {tag}: {other}, but no.'))
+                self.assertEqual(len(self.sent), 1)
+
+    def test_crlf_reply_is_parsed_like_lf(self):
+        for name, tag, label, other in self.CASES:
+            with self.subTest(classifier=name):
+                got = self._classify(name, [_reply(f'{tag}: {label}\r\nREASON: fits.\r\n')])
+                self.assertEqual(got, (label, 'fits.'))
+                self.assertEqual(len(self.sent), 1)
+                got = self._classify(name, [_blocks(f'Considering.\r\n', f'\r\n{tag}: {label}\r\nREASON: fits.')])
+                self.assertEqual(got, (label, 'fits.'))
+
+    def test_crlf_does_not_hide_conflicts_or_malformed_lines(self):
+        for name, tag, label, other in self.CASES:
+            with self.subTest(classifier=name):
+                with self.assertRaisesRegex(ClassifierError, 'conflicting labels'):
+                    self._classify(name, [_reply(f'{tag}: {label}\r\n{tag}: {other}\r\n')] * 2)
+                with self.assertRaisesRegex(ClassifierError, f'malformed {tag} line'):
+                    self._classify(name, [_reply(f'{tag}: {label} | {other}\r\nREASON: x')] * 2)
+
+    def test_errors_never_include_reply_text(self):
+        secret = 'customer-email-jane@example.com'
+        bad_replies = {
+            'malformed line': f'MODE: A {secret}\nREASON: {secret}',
+            'no decision line': f'User said {secret}. This does not match MODE: A.',
+            'conflicting lines': f'MODE: A\nREASON: {secret}\nMODE: DEFAULT',
+        }
+        for kind, text in bad_replies.items():
+            with self.subTest(kind=kind):
+                with self.assertRaises(ClassifierError) as ctx:
+                    self._classify('mode', [_reply(text), _reply(text)])
+                self.assertNotIn(secret, str(ctx.exception))
+                self.assertNotIn('jane', str(ctx.exception))
+        with self.assertRaises(ClassifierError) as ctx:
+            self._classify('mode', [_reply(f'MODE: A {secret}', stop_reason='refusal')] * 2)
+        self.assertNotIn(secret, str(ctx.exception))
 
     def test_same_label_repeated_is_one_decision(self):
         for name, tag, label, _ in self.CASES:
@@ -488,6 +524,24 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
         self.assertEqual(out['mode'], 'DEFAULT')
         self.assertEqual([b['max_tokens'] for b in self.sent],
                          [CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS, 1500])
+
+    def test_specialist_routes_when_reason_mentions_the_rejected_label(self):
+        self._wire([_reply('MODE: DEFAULT\nREASON: not MODE: A, nothing invites debate.'),
+                    _reply('Over what period?')])
+        out = self.dispatcher._specialist.utterance(self.DIALOG)
+        self.assertEqual((out['mode'], out['text']), ('DEFAULT', 'Over what period?'))
+        self.assertEqual([b['max_tokens'] for b in self.sent], [CLASSIFIER_MAX_TOKENS, 1500])
+        self.assertNotIn('MODE OVERRIDE', self.sent[-1]['system'][-1]['text'])
+
+    def test_dispatcher_routes_crlf_phase_reply(self):
+        self._wire([_reply('PHASE: SPECIALIST\r\nREASON: asks for judgment.\r\n'),
+                    _reply('MODE: DEFAULT\r\nREASON: no criterion.\r\n'),
+                    _reply('Over what period?')])
+        out = self.dispatcher.utterance(self.DIALOG)
+        self.assertEqual((out['phase'], out['phase_reason'], out['mode']),
+                         ('SPECIALIST', 'asks for judgment.', 'DEFAULT'))
+        self.assertEqual(len(self.sent), 3)
+        self.assertEqual(self.generalist_calls, [])
 
 if __name__ == '__main__':
     unittest.main()

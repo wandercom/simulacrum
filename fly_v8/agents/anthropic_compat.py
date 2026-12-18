@@ -44,23 +44,26 @@ def classify(client, *, model: str, prompt: str, tag: str, labels: tuple[str, ..
       a one-shot, no-tools call should produce; `refusal`,
       `model_context_window_exceeded`, `max_tokens` and anything else are
       never treated as a classification), and
-    - every line that starts with `<TAG>:` is exactly `<TAG>: <label>` for one
-      of `labels`, and those lines name a single label, and
-    - any other mention of `<TAG>: <label>` (mid-line, for example in the
-      REASON) names that same label.
+    - every line that starts with `<TAG>:` (a decision line), in any text
+      block, is exactly `<TAG>: <label>` for one of `labels`, and those lines
+      name a single label.
 
-    A mention is not a decision: "this does not match MODE: A" with no
-    decision line has no decision, and a tag inside another word
-    ("SUBPHASE: ...") is neither. A malformed decision line, such as an echoed
-    format line (`MODE: A | DEFAULT`), conflicting labels, no decision line,
-    or any other finish is retried once with a larger budget;
-    if that also fails, ClassifierError is raised instead of silently picking
-    a default or the first match.
+    Only decision lines are decisions. A label mentioned elsewhere (in the
+    REASON, mid-line, or with no decision line at all, as in "this does not
+    match MODE: A") neither decides nor conflicts, and a tag inside another
+    word ("SUBPHASE: ...") is not a decision line. Line endings are
+    normalized first, so CRLF replies parse like LF ones.
+
+    A malformed decision line, such as an echoed format line
+    (`MODE: A | DEFAULT`), conflicting decision lines, no decision line, or
+    any other finish is retried once with a larger budget; if that also
+    fails, ClassifierError is raised instead of silently picking a default or
+    the first match. The error names the problem, stop reason and budget, and
+    only labels from `labels`; it never includes reply text, which can echo
+    user dialog into logs.
     """
     tag_line = re.compile(rf"^[ \t]*{re.escape(tag)}[ \t]*:(.*)$", re.MULTILINE)
     exact = re.compile(rf"[ \t]*({'|'.join(map(re.escape, labels))})[ \t]*")
-    mention = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(tag)}[ \t]*:[ \t]*"
-                         rf"({'|'.join(map(re.escape, labels))})(?![A-Za-z0-9_])")
     attempts = []
     for budget in (CLASSIFIER_MAX_TOKENS, CLASSIFIER_RETRY_MAX_TOKENS):
         resp = client.messages.create(
@@ -72,10 +75,9 @@ def classify(client, *, model: str, prompt: str, tag: str, labels: tuple[str, ..
         stop_reason = getattr(resp, "stop_reason", None)
         text = all_text(resp)
         decisions = [m.group(1) for m in tag_line.finditer(text)]
-        malformed = [d.strip() for d in decisions if not exact.fullmatch(d)]
+        malformed = sum(1 for d in decisions if not exact.fullmatch(d))
         found = sorted({exact.fullmatch(d).group(1) for d in decisions if exact.fullmatch(d)})
-        named = sorted(set(found) | {m.group(1) for m in mention.finditer(text)})
-        if stop_reason == "end_turn" and not malformed and len(found) == 1 and named == found:
+        if stop_reason == "end_turn" and not malformed and len(found) == 1:
             reason = re.search(r"^[ \t]*REASON[ \t]*:[ \t]*(.+)$", text, re.MULTILINE)
             return found[0], reason.group(1).strip() if reason else ""
         if stop_reason == "max_tokens":
@@ -87,12 +89,13 @@ def classify(client, *, model: str, prompt: str, tag: str, labels: tuple[str, ..
         elif stop_reason != "end_turn":
             problem = f"unexpected stop_reason {stop_reason!r}"
         elif malformed:
-            problem = f"malformed {tag} line(s) {malformed}"
-        elif len(named) > 1 and found:
-            problem = f"conflicting labels {named}"
+            problem = f"{malformed} malformed {tag} line(s)"
+        elif len(found) > 1:
+            problem = f"conflicting labels {found}"
         else:
             problem = f"no {tag} line"
-        attempts.append(f"{problem} (max_tokens={budget} stop_reason={stop_reason} text={text[:120]!r})")
+        attempts.append(f"{problem} (max_tokens={budget}, stop_reason={stop_reason!r}, "
+                        f"{len(decisions)} {tag} line(s), {len(text)} chars)")
     raise ClassifierError(
         f"{name} classifier gave no single unambiguous label in {len(attempts)} attempts: "
         + "; ".join(attempts)
@@ -102,10 +105,11 @@ def classify(client, *, model: str, prompt: str, tag: str, labels: tuple[str, ..
 def all_text(resp) -> str:
     """Every text-type content block's text, stripped and joined with newlines.
 
-    Thinking and other non-text blocks are not output and are left out.
+    Line endings are normalized to LF. Thinking and other non-text blocks are
+    not output and are left out.
     """
     return "\n".join(
-        block.text.strip() for block in resp.content
+        block.text.replace("\r\n", "\n").replace("\r", "\n").strip() for block in resp.content
         if getattr(block, "type", "") == "text" and block.text.strip()
     )
 
