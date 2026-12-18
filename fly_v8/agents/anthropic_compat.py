@@ -85,7 +85,10 @@ def classify(client, *, model: str, prompt: str, tag: str, labels: tuple[str, ..
     A malformed decision line, such as an echoed format line
     (`MODE: A | DEFAULT`), conflicting decision lines, no decision line, or
     any other finish is retried once with a larger budget; if that also
-    fails, ClassifierError is raised instead of silently picking a default or
+    fails, ClassifierError is raised. `model_context_window_exceeded` raises
+    at once: the same prompt with a larger output budget frees no context, so
+    a retry would only re-send a prompt that already fills the window. In
+    every case ClassifierError is raised instead of silently picking a default or
     the first match. The error names the problem, stop reason and budget, and
     only labels from `labels`; it never includes reply text, which can echo
     user dialog into logs.
@@ -124,6 +127,8 @@ def classify(client, *, model: str, prompt: str, tag: str, labels: tuple[str, ..
             problem = f"no {tag} line"
         attempts.append(f"{problem} (max_tokens={budget}, stop_reason={stop_reason!r}, "
                         f"{len(decisions)} {tag} line(s), {len(text)} chars)")
+        if stop_reason == "model_context_window_exceeded":
+            break  # a larger output budget can't free context; don't retry
     raise ClassifierError(
         f"{name} classifier gave no single unambiguous label in {len(attempts)} attempts: "
         + "; ".join(attempts)
