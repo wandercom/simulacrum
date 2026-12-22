@@ -26,7 +26,10 @@ from pathlib import Path
 
 import anthropic
 
-from .anthropic_compat import anthropic_kwargs, classify, first_text
+from . import tokenconfig
+from .anthropic_compat import (
+    REPLY_COMPLETE_STOP_REASON, REPLY_TRUNCATED_STOP_REASONS, anthropic_kwargs, classify, reply_text,
+)
 from .keyconfig import anthropic_api_key, missing_key_message
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -164,7 +167,13 @@ def _build_system_prompt(spice: str, n_examples: int) -> str:
 
 
 class SpecialistAgent:
-    def __init__(self, model: str = DEFAULT_MODEL, n_examples: int = 12):
+    def __init__(self, model: str = DEFAULT_MODEL, n_examples: int = 12, *,
+                 max_tokens: int | None = None, classifier_max_tokens: int | None = None):
+        self._max_tokens = tokenconfig.specialist_max_tokens(model) if max_tokens is None else max_tokens
+        self._classifier_max_tokens = (
+            tokenconfig.classifier_max_tokens(model) if classifier_max_tokens is None else classifier_max_tokens
+        )
+        self._max_tokens_ceiling = tokenconfig.anthropic_ceiling(model)
         api_key = anthropic_api_key()
         if not api_key:
             raise RuntimeError(missing_key_message())
@@ -185,6 +194,7 @@ class SpecialistAgent:
             tag="MODE",
             labels=("A", "DEFAULT"),
             name="mode",
+            max_tokens=self._classifier_max_tokens,
         )
 
     def utterance(self, dialogue: list[tuple[str, str]],
@@ -205,9 +215,16 @@ class SpecialistAgent:
         user_msg = f"Current dialog:\n\n{dialog_str}\n\n[Jeremy McEntire]: "
         resp = self.client.messages.create(
             model=self.model,
-            max_tokens=1500,
+            max_tokens=self._max_tokens,
             **anthropic_kwargs(self.model),
             system=system_blocks,
             messages=[{"role": "user", "content": user_msg}],
         )
-        return {"text": first_text(resp), "mode": mode, "mode_reason": reason, "spice": spice}
+        stop_reason = getattr(resp, "stop_reason", None)
+        # Every text block, concatenated as written: a reply can split its text,
+        # with or without thinking between. Empty if thinking used the whole budget.
+        return {"text": reply_text(resp), "mode": mode, "mode_reason": reason, "spice": spice,
+                "stop_reason": stop_reason, "refusal": None,
+                "complete": stop_reason == REPLY_COMPLETE_STOP_REASON,
+                "truncated": stop_reason in REPLY_TRUNCATED_STOP_REASONS,
+                "max_tokens": self._max_tokens, "max_tokens_ceiling": self._max_tokens_ceiling}
