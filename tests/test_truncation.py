@@ -2,8 +2,9 @@
 
 A reply that stops early (its output limit, a full context window, a refusal,
 or another non-normal stop) still returns whatever text it has, and says so:
-utterance() results carry complete/truncated/stop_reason/refusal/max_tokens,
-and /chat returns them.
+utterance() results carry complete, truncated, stop_reason, refusal,
+max_tokens and max_tokens_ceiling; /chat returns complete, truncated,
+stop_reason and refusal (the token limits stay in the dispatcher result).
 
 The CLI separates usable text from none:
 - a partial reply with text prints unchanged on stdout, one warning line on
@@ -230,14 +231,21 @@ class InProcessTest(unittest.TestCase):
         self.assertEqual((body['response'], body['refusal'], body['complete']), (REPLY, None, True))
         client.close()
 
-    def test_chat_fails_loudly_when_completeness_is_missing(self):
-        # A dispatcher result without completeness must not be reported as complete or incomplete.
+    def test_chat_fails_loudly_when_any_status_field_is_missing(self):
+        # Drop one field at a time, so a single lookup quietly given a default is caught.
         app = importlib.import_module('app')
         client = TestClient(app.app, base_url='https://testserver', raise_server_exceptions=False)
-        partial = {'text': REPLY, 'agent': 'v9.1', 'phase': 'SPECIALIST', 'mode': 'DEFAULT'}
-        with patch.object(app.dispatcher, 'utterance', return_value=partial):
-            response = client.post('/chat', json={'dialog': [{'role': 'Interlocutor', 'text': 'q'}]})
-        self.assertEqual(response.status_code, 500)
+        full = {'text': REPLY, 'agent': 'v9.1', 'phase': 'SPECIALIST', 'mode': 'DEFAULT', 'complete': True,
+                'truncated': False, 'stop_reason': 'end_turn', 'refusal': None,
+                'max_tokens': 8192, 'max_tokens_ceiling': 21333}
+        dialog = {'dialog': [{'role': 'Interlocutor', 'text': 'q'}]}
+        with patch.object(app.dispatcher, 'utterance', return_value=full):
+            self.assertEqual(client.post('/chat', json=dialog).status_code, 200)  # the full result is accepted
+        for field in ('complete', 'truncated', 'stop_reason', 'refusal'):
+            with self.subTest(missing=field):
+                partial = {k: v for k, v in full.items() if k != field}
+                with patch.object(app.dispatcher, 'utterance', return_value=partial):
+                    self.assertEqual(client.post('/chat', json=dialog).status_code, 500)
         client.close()
 
     def test_complete_generalist_reply_is_not_truncated(self):
