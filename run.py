@@ -53,7 +53,8 @@ def incomplete_warning(out):
     stop_reason = out.get('stop_reason')
     if stop_reason == 'refusal':  # first, even if it was also cut off at the limit
         cut = ', and cut off at the output limit' if out.get('truncated') else ''
-        said = f' The model said: {out["refusal"].strip()}' if out.get('refusal') else ''
+        # Collapse the message's line breaks so the warning stays one stderr line.
+        said = f' The model said: {" ".join(out["refusal"].split())}' if out.get('refusal') else ''
         return (f'sim: reply was refused partway{cut} (stop_reason=refusal); '
                 f'the text above is incomplete.{said}')
     if not out.get('truncated'):

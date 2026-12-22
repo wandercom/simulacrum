@@ -127,6 +127,7 @@ class ChatResponse(BaseModel):
     complete: bool
     truncated: bool
     stop_reason: Optional[str] = None
+    refusal: Optional[str] = None
 
 
 @app.get("/")
@@ -180,6 +181,7 @@ async def chat(req: ChatRequest,
         complete=out["complete"],
         truncated=out["truncated"],
         stop_reason=out["stop_reason"],
+        refusal=out["refusal"],
         mode=out.get("mode"),
         remaining=remaining,
     ).model_dump())

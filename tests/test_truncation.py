@@ -1,11 +1,16 @@
-"""Truncated replies are reported, not passed off as complete.
+"""Incomplete and blank replies are reported, not passed off as complete.
 
-A reply that stops at its output limit (Anthropic stop_reason "max_tokens",
-OpenAI finish_reason "length") or because the dialog filled the context window
-("model_context_window_exceeded") still returns its text, and says so:
-utterance() results carry truncated/stop_reason/max_tokens, /chat returns
-"truncated", and the CLI prints the reply unchanged on stdout and one warning
-line on stderr, exiting 0.
+A reply that stops early (its output limit, a full context window, a refusal,
+or another non-normal stop) still returns whatever text it has, and says so:
+utterance() results carry complete/truncated/stop_reason/refusal/max_tokens,
+and /chat returns them.
+
+The CLI separates usable text from none:
+- a partial reply with text prints unchanged on stdout, one warning line on
+  stderr, exit 0;
+- a reply with no answer text at all (cut off before writing, a refusal, or a
+  reply that finished blank) prints nothing on stdout, one warning line on
+  stderr starting "sim: no usable reply;", and exits 3.
 """
 import importlib
 import json
@@ -212,6 +217,19 @@ class InProcessTest(unittest.TestCase):
         self.assertEqual((body['complete'], body['truncated'], body['stop_reason']), (True, False, 'end_turn'))
         client.close()
 
+    def test_chat_forwards_the_refusal_message_separately(self):
+        os.environ.update(GENERALIST_MODEL='test-generalist', OPENAI_API_KEY='test-openai-key')
+        self.route, self.finish_reason, self.openai_refusal = 'generalist', 'stop', "I can't help with that."
+        app = importlib.import_module('app')
+        client = TestClient(app.app, base_url='https://testserver')
+        body = client.post('/chat', json={'dialog': [{'role': 'Interlocutor', 'text': 'q'}]}).json()
+        self.assertEqual((body['response'], body['refusal'], body['complete'], body['stop_reason']),
+                         ('', "I can't help with that.", False, 'refusal'))
+        self.openai_refusal = None
+        body = client.post('/chat', json={'dialog': [{'role': 'Interlocutor', 'text': 'q'}]}).json()
+        self.assertEqual((body['response'], body['refusal'], body['complete']), (REPLY, None, True))
+        client.close()
+
     def test_chat_fails_loudly_when_completeness_is_missing(self):
         # A dispatcher result without completeness must not be reported as complete or incomplete.
         app = importlib.import_module('app')
@@ -365,6 +383,14 @@ class CliTest(unittest.TestCase):
         self.assertIn('sim: no usable reply; reply was refused partway (stop_reason=refusal)', done.stderr)
         self.assertIn("The model said: I can't help with that.", done.stderr)
 
+    def test_multiline_refusal_is_one_stderr_line_even_when_merged(self):
+        done = self.run_cli('end_turn', merge_stderr=True,
+                            openai={'content': None, 'refusal': "I can't help.\nPlease ask something else.",
+                                    'finish': 'stop'})
+        self.assertEqual(done.returncode, 3)
+        self.assertEqual(len(done.stdout.splitlines()), 1, done.stdout)
+        self.assertTrue(done.stdout.startswith('sim: no usable reply; '), done.stdout)
+
     def test_generalist_complete_reply_exits_0(self):
         done = self.run_cli('end_turn', openai={'content': REPLY, 'finish': 'stop'})
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, REPLY + '\n', ''))
@@ -429,6 +455,12 @@ class WarningTextTest(unittest.TestCase):
         text = self.warning(stop_reason='refusal', truncated=False)
         self.assertIn('refused partway (stop_reason=refusal)', text)
         self.assertNotIn('The model said', text)
+
+    def test_multiline_refusal_message_stays_on_one_warning_line(self):
+        text = self.warning(stop_reason='refusal', truncated=False, refusal="I can't help.\n\nPlease ask\r\nsomething else.")
+        self.assertNotIn('\n', text)
+        self.assertNotIn('\r', text)
+        self.assertTrue(text.endswith("The model said: I can't help. Please ask something else."), text)
 
     def test_refusal_message_is_quoted_in_the_warning(self):
         text = self.warning(stop_reason='refusal', truncated=False, refusal=" I can't help with that. ")
