@@ -5,9 +5,10 @@ import json
 import sys
 from pathlib import Path
 
-# Exit status when the reply is incomplete and has no text at all (for example,
-# thinking used the whole budget, or an empty refusal): there is no verdict to
-# print, so callers checking the exit status or stdout must not see success.
+# Exit status when there is no answer text at all, for any reason: thinking used
+# the whole budget, a refusal, or a reply that finished without writing anything.
+# A blank answer is never a verdict, so callers checking the exit status or stdout
+# must not see success.
 EXIT_NO_USABLE_REPLY = 3
 
 
@@ -31,9 +32,14 @@ def main():
     dialogue = [(role, text) for role, text in history]
     dialogue.append(('Interlocutor', question))
     out = Dispatcher().utterance(dialogue, spice=args.spice)
-    if not out.get('complete') and not out['text'].strip():
+    if not out['text'].strip():
         # Nothing usable: no stdout at all, the diagnostic on stderr, nonzero exit.
-        print(incomplete_warning(out).replace('sim: ', 'sim: no usable reply; ', 1), file=sys.stderr)
+        if out.get('complete'):
+            reason = ('sim: the model finished without writing any text '
+                      f"(stop_reason={out.get('stop_reason')}).")
+        else:
+            reason = incomplete_warning(out)
+        print(reason.replace('sim: ', 'sim: no usable reply; ', 1), file=sys.stderr)
         sys.exit(EXIT_NO_USABLE_REPLY)
     # Flush first: under `2>&1` stdout is block-buffered and stderr is not, so the
     # warning would otherwise land before the reply.
@@ -47,7 +53,9 @@ def incomplete_warning(out):
     stop_reason = out.get('stop_reason')
     if stop_reason == 'refusal':  # first, even if it was also cut off at the limit
         cut = ', and cut off at the output limit' if out.get('truncated') else ''
-        return f'sim: reply was refused partway{cut} (stop_reason=refusal); the text above is incomplete.'
+        said = f' The model said: {out["refusal"].strip()}' if out.get('refusal') else ''
+        return (f'sim: reply was refused partway{cut} (stop_reason=refusal); '
+                f'the text above is incomplete.{said}')
     if not out.get('truncated'):
         return (f'sim: reply ended before finishing (stop_reason={stop_reason}); '
                 'the text above may be incomplete.')

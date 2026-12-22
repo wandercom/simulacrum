@@ -60,10 +60,11 @@ Startup validates all three limits, even when optional recall is disabled.
 
 A reply is complete only when it ends normally. An incomplete reply with text
 is returned, not dropped, and marked: the CLI prints it on stdout and one warning
-line on stderr (exit status 0), and `/chat` returns `"complete": false`. An
-incomplete reply with no text at all (for example, thinking used the whole
-budget) is not a verdict: the CLI prints nothing on stdout, the warning on
-stderr, and exits with status `3`.
+line on stderr (exit status 0), and `/chat` returns `"complete": false`. A
+reply with no text at all is not a verdict, whatever the reason (thinking used the
+whole budget, a refusal, or a reply that finished without writing anything): the
+CLI prints nothing on stdout, the warning on stderr, and exits with status `3`. A
+refusal's own message goes in that warning, never on stdout.
 When the reply hit its limit, `/chat` also returns `"truncated": true` and the
 warning names the variable to raise, or, when the limit was already the model's
 ceiling, says to ask for the rest in a follow-up; when the dialog filled the context window,

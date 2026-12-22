@@ -64,7 +64,8 @@ class GeneralistAgent:
               temperature: float = 0.7) -> dict:
         """The reply text, whether it finished normally ("stop" with no refusal),
         and whether it was cut off at the output limit ("length"). A refusal can
-        arrive with finish_reason "stop"; it is reported as stop_reason "refusal"."""
+        arrive with finish_reason "stop"; it is reported as stop_reason "refusal",
+        with its message in "refusal", never as the reply text."""
         dialog_str = "\n\n".join(f"[{r}]: {t}" for r, t in dialogue)
         user_msg = f"{dialog_str}\n\n[Jeremy McEntire]: "
         resp = self.client.chat.completions.create(
@@ -79,7 +80,8 @@ class GeneralistAgent:
         choice = resp.choices[0]
         refusal = getattr(choice.message, "refusal", None)
         stop_reason = "refusal" if refusal else choice.finish_reason
-        return {"text": (choice.message.content or refusal or "").strip(),
+        return {"text": (choice.message.content or "").strip(),
+                "refusal": refusal,
                 "stop_reason": stop_reason,
                 "complete": stop_reason == "stop",
                 # From the original finish reason, so a refusal cut off at the

@@ -224,7 +224,7 @@ class SpecialistAgent:
         # Every text block, concatenated as written: a reply can split its text,
         # with or without thinking between. Empty if thinking used the whole budget.
         return {"text": reply_text(resp), "mode": mode, "mode_reason": reason, "spice": spice,
-                "stop_reason": stop_reason,
+                "stop_reason": stop_reason, "refusal": None,
                 "complete": stop_reason == REPLY_COMPLETE_STOP_REASON,
                 "truncated": stop_reason in REPLY_TRUNCATED_STOP_REASONS,
                 "max_tokens": self._max_tokens, "max_tokens_ceiling": self._max_tokens_ceiling}

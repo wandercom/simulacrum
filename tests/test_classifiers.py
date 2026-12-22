@@ -362,7 +362,7 @@ class EntryPointTest(MockClientMixin, unittest.TestCase):
         # Dispatch calls reply(); stub it (not utterance) so a routing regression is recorded
         # here instead of reaching OpenAI.
         self.dispatcher._generalist.reply = lambda dialogue: self.generalist_calls.append(dialogue) or {
-            'text': 'generalist', 'stop_reason': 'stop', 'complete': True, 'truncated': False,
+            'text': 'generalist', 'stop_reason': 'stop', 'refusal': None, 'complete': True, 'truncated': False,
             'max_tokens': 0, 'max_tokens_ceiling': None}
 
     def tearDown(self):
@@ -578,7 +578,7 @@ class ConfiguredClassifierLimitTest(MockClientMixin, unittest.TestCase):
         self.dispatcher = Dispatcher()
         self.generalist_calls = []
         self.dispatcher._generalist.reply = lambda dialogue: self.generalist_calls.append(dialogue) or {
-            'text': 'generalist', 'stop_reason': 'stop', 'complete': True, 'truncated': False,
+            'text': 'generalist', 'stop_reason': 'stop', 'refusal': None, 'complete': True, 'truncated': False,
             'max_tokens': 0, 'max_tokens_ceiling': None}
 
     def tearDown(self):

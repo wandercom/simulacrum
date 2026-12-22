@@ -189,8 +189,9 @@ class InProcessTest(unittest.TestCase):
         os.environ.update(GENERALIST_MODEL='test-generalist', OPENAI_API_KEY='test-openai-key')
         self.route, self.finish_reason, self.openai_refusal = 'generalist', 'stop', "I can't help with that."
         out = self.dispatcher().utterance([('Interlocutor', 'q')])
-        self.assertEqual((out['agent'], out['text'], out['complete'], out['truncated'], out['stop_reason']),
-                         ('v7-bare', "I can't help with that.", False, False, 'refusal'))
+        self.assertEqual((out['agent'], out['text'], out['refusal'], out['complete'], out['truncated'],
+                          out['stop_reason']),
+                         ('v7-bare', '', "I can't help with that.", False, False, 'refusal'))
 
     def test_openai_refusal_cut_off_at_the_limit_keeps_both_signals(self):
         os.environ.update(GENERALIST_MODEL='test-generalist', OPENAI_API_KEY='test-openai-key')
@@ -249,8 +250,17 @@ class _Recorder(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        data = json.dumps(anthropic_reply(body, self.server.reply_stop,
-                                          reply_blocks=self.server.reply_blocks)).encode()
+        if self.path.endswith('/chat/completions'):
+            oa = self.server.openai
+            message = {'role': 'assistant', 'content': oa.get('content')}
+            if oa.get('refusal'):
+                message['refusal'] = oa['refusal']
+            payload = {'id': 'c', 'object': 'chat.completion', 'created': 0, 'model': body['model'],
+                       'choices': [{'index': 0, 'message': message, 'finish_reason': oa.get('finish', 'stop')}]}
+        else:
+            payload = anthropic_reply(body, self.server.reply_stop, self.server.route,
+                                      reply_blocks=self.server.reply_blocks)
+        data = json.dumps(payload).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(data)))
@@ -264,11 +274,16 @@ class _Recorder(BaseHTTPRequestHandler):
 class CliTest(unittest.TestCase):
     """python run.py against a local stand-in for the Anthropic API."""
 
-    def run_cli(self, reply_stop, reply_blocks=None, merge_stderr=False, **extra_env):
+    def run_cli(self, reply_stop, reply_blocks=None, merge_stderr=False, openai=None, **extra_env):
         server = ThreadingHTTPServer(('127.0.0.1', 0), _Recorder)
         server.daemon_threads = True
         server.reply_stop = reply_stop
         server.reply_blocks = reply_blocks
+        server.openai = openai or {}
+        server.route = 'generalist' if openai is not None else 'specialist'
+        if openai is not None:
+            extra_env = {'GENERALIST_MODEL': 'test-generalist', 'OPENAI_API_KEY': 'test-openai-key',
+                         'OPENAI_BASE_URL': f'http://127.0.0.1:{server.server_address[1]}/v1', **extra_env}
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -326,6 +341,33 @@ class CliTest(unittest.TestCase):
         self.assertEqual(done.returncode, 3)
         self.assertEqual(done.stdout.splitlines(), [done.stdout.strip()])
         self.assertTrue(done.stdout.startswith('sim: no usable reply; '), done.stdout)
+
+    def test_finished_but_blank_reply_exits_3(self):
+        for blocks in ([], self.THINKING_ONLY, [{'type': 'text', 'text': '  \n'}]):
+            with self.subTest(blocks=[b['type'] for b in blocks]):
+                done = self.run_cli('end_turn', reply_blocks=blocks)
+                self.assertEqual((done.returncode, done.stdout), (3, ''), done.stderr)
+                self.assertEqual(done.stderr.strip(),
+                                 'sim: no usable reply; the model finished without writing any text '
+                                 '(stop_reason=end_turn).')
+
+    def test_generalist_blank_reply_exits_3(self):
+        for content in (None, '', '   '):
+            with self.subTest(content=content):
+                done = self.run_cli('end_turn', openai={'content': content, 'finish': 'stop'})
+                self.assertEqual((done.returncode, done.stdout), (3, ''), done.stderr)
+                self.assertIn('finished without writing any text (stop_reason=stop)', done.stderr)
+
+    def test_generalist_refusal_message_goes_to_the_warning_not_stdout(self):
+        done = self.run_cli('end_turn', openai={'content': None, 'refusal': "I can't help with that.",
+                                                'finish': 'stop'})
+        self.assertEqual((done.returncode, done.stdout), (3, ''), done.stderr)
+        self.assertIn('sim: no usable reply; reply was refused partway (stop_reason=refusal)', done.stderr)
+        self.assertIn("The model said: I can't help with that.", done.stderr)
+
+    def test_generalist_complete_reply_exits_0(self):
+        done = self.run_cli('end_turn', openai={'content': REPLY, 'finish': 'stop'})
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, REPLY + '\n', ''))
 
     def test_partial_reply_with_text_still_exits_0(self):
         done = self.run_cli('max_tokens')
@@ -386,6 +428,11 @@ class WarningTextTest(unittest.TestCase):
     def test_refusal_alone(self):
         text = self.warning(stop_reason='refusal', truncated=False)
         self.assertIn('refused partway (stop_reason=refusal)', text)
+        self.assertNotIn('The model said', text)
+
+    def test_refusal_message_is_quoted_in_the_warning(self):
+        text = self.warning(stop_reason='refusal', truncated=False, refusal=" I can't help with that. ")
+        self.assertTrue(text.endswith("The model said: I can't help with that."), text)
 
 class TokenLimitBoundsTest(unittest.TestCase):
     def limit(self, fn, value):
