@@ -5,6 +5,11 @@ import json
 import sys
 from pathlib import Path
 
+# Exit status when the reply is incomplete and has no text at all (for example,
+# thinking used the whole budget, or an empty refusal): there is no verdict to
+# print, so callers checking the exit status or stdout must not see success.
+EXIT_NO_USABLE_REPLY = 3
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -26,6 +31,10 @@ def main():
     dialogue = [(role, text) for role, text in history]
     dialogue.append(('Interlocutor', question))
     out = Dispatcher().utterance(dialogue, spice=args.spice)
+    if not out.get('complete') and not out['text'].strip():
+        # Nothing usable: no stdout at all, the diagnostic on stderr, nonzero exit.
+        print(incomplete_warning(out).replace('sim: ', 'sim: no usable reply; ', 1), file=sys.stderr)
+        sys.exit(EXIT_NO_USABLE_REPLY)
     # Flush first: under `2>&1` stdout is block-buffered and stderr is not, so the
     # warning would otherwise land before the reply.
     print(out['text'], flush=True)

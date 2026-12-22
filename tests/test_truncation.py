@@ -303,11 +303,35 @@ class CliTest(unittest.TestCase):
         self.assertNotIn('MAX_TOKENS', done.stderr)
 
 
-    def test_thinking_only_cut_off_still_warns_instead_of_crashing(self):
-        done = self.run_cli('max_tokens', reply_blocks=[{'type': 'thinking', 'thinking': '', 'signature': 's'}])
-        self.assertEqual((done.returncode, done.stdout), (0, '\n'), done.stderr)
-        self.assertIn('output limit', done.stderr)
-        self.assertNotIn('Traceback', done.stderr)
+    # A textless incomplete reply is a machine-detectable failure (exit 3, empty stdout);
+    # a partial reply with text is still exit 0 with the text on stdout.
+    THINKING_ONLY = [{'type': 'thinking', 'thinking': '', 'signature': 's'}]
+
+    def test_textless_incomplete_reply_exits_3_with_empty_stdout(self):
+        cases = {'max_tokens': (self.THINKING_ONLY, 'output limit'),
+                 'model_context_window_exceeded': ([], 'context window'),
+                 'refusal': ([], 'refused partway'),
+                 'pause_turn': ([{'type': 'text', 'text': '  \n'}], 'ended before finishing')}
+        for stop, (blocks, reason) in cases.items():
+            with self.subTest(stop_reason=stop):
+                done = self.run_cli(stop, reply_blocks=blocks)
+                self.assertEqual((done.returncode, done.stdout), (3, ''), done.stderr)
+                self.assertEqual(done.stderr.count('\n'), 1, done.stderr)
+                self.assertTrue(done.stderr.startswith('sim: no usable reply; '), done.stderr)
+                self.assertIn(reason, done.stderr)
+                self.assertNotIn('Traceback', done.stderr)
+
+    def test_textless_incomplete_reply_with_stderr_merged_is_only_the_warning(self):
+        done = self.run_cli('max_tokens', reply_blocks=self.THINKING_ONLY, merge_stderr=True)
+        self.assertEqual(done.returncode, 3)
+        self.assertEqual(done.stdout.splitlines(), [done.stdout.strip()])
+        self.assertTrue(done.stdout.startswith('sim: no usable reply; '), done.stdout)
+
+    def test_partial_reply_with_text_still_exits_0(self):
+        done = self.run_cli('max_tokens')
+        self.assertEqual((done.returncode, done.stdout), (0, REPLY + '\n'))
+        self.assertTrue(done.stderr.startswith('sim: reply was cut off'), done.stderr)
+        self.assertNotIn('no usable reply', done.stderr)
 
     def test_refusal_is_named_on_stderr(self):
         done = self.run_cli('refusal')
